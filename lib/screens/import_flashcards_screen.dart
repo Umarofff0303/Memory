@@ -164,7 +164,7 @@ class _ImportFlashcardsScreenState extends State<ImportFlashcardsScreen> {
   Future<void> _saveSelected() async {
     final ctrl = widget.controller;
     int? targetDeckId = _deckId;
-    if (targetDeckId == null) {
+    if (targetDeckId == null || !ctrl.decks.any((d) => d.id == targetDeckId)) {
       if (ctrl.decks.isEmpty) {
         final created = await ctrl.createDeck('AI Import');
         targetDeckId = created.id;
@@ -272,13 +272,16 @@ class _ImportFlashcardsScreenState extends State<ImportFlashcardsScreen> {
                         ),
                       ),
                       const SizedBox(height: 10),
-                      Row(
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           LanguagePairSelector(
                             selectedPair: _targetPair,
                             onChanged: (p) => setState(() => _targetPair = p),
                           ),
-                          const Spacer(),
                           TextButton.icon(
                             onPressed: _createDeckInline,
                             icon: const Icon(Icons.add_rounded, size: 18),
@@ -289,6 +292,7 @@ class _ImportFlashcardsScreenState extends State<ImportFlashcardsScreen> {
                       const SizedBox(height: 10),
                       if (ctrl.decks.isNotEmpty)
                         DropdownButtonFormField<int>(
+                          isExpanded: true,
                           initialValue:
                               ctrl.decks.any((d) => d.id == _deckId)
                                   ? _deckId
@@ -300,7 +304,10 @@ class _ImportFlashcardsScreenState extends State<ImportFlashcardsScreen> {
                               .map(
                                 (d) => DropdownMenuItem<int>(
                                   value: d.id,
-                                  child: Text(d.title),
+                                  child: Text(
+                                    d.title,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
                                 ),
                               )
                               .toList(),

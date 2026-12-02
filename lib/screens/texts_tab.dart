@@ -7,7 +7,6 @@ import '../services/gemini_service.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/highlighted_text_view.dart';
-import '../widgets/language_pair_selector.dart';
 
 /// "Matn" tab: generate stories/dialogues/practical texts from selected words with 30-day expiry.
 class TextsTab extends StatefulWidget {
@@ -46,8 +45,20 @@ class _TextsTabState extends State<TextsTab> {
     if (chosen.isNotEmpty) return chosen;
 
     // Default to up to 8 prioritized words (hard -> new -> mastered).
-    final sorted = [...pool]
-      ..sort((a, b) => a.status.index.compareTo(b.status.index));
+    int priorityRank(WordStatus s) {
+      switch (s) {
+        case WordStatus.hard:
+          return 0;
+        case WordStatus.newWord:
+          return 1;
+        case WordStatus.mastered:
+          return 2;
+      }
+    }
+
+    final sorted = [
+      ...pool,
+    ]..sort((a, b) => priorityRank(a.status).compareTo(priorityRank(b.status)));
     return sorted.take(8).toList();
   }
 
@@ -55,9 +66,7 @@ class _TextsTabState extends State<TextsTab> {
     final pair = widget.controller.selectedPair;
     final tempSelected = Set<int>.from(
       _selectedWordIds.isEmpty
-          ? _resolveSelectedWords(pool)
-              .map((w) => w.id)
-              .whereType<int>()
+          ? _resolveSelectedWords(pool).map((w) => w.id).whereType<int>()
           : _selectedWordIds,
     );
 
@@ -178,7 +187,9 @@ class _TextsTabState extends State<TextsTab> {
         MaterialPageRoute(
           builder: (_) => GeneratedTextDetailScreen(
             entry: saved,
-            onDelete: () => ctrl.deleteGeneratedText(saved.id!),
+            onDelete: () async {
+              if (saved.id != null) await ctrl.deleteGeneratedText(saved.id!);
+            },
           ),
         ),
       );
@@ -204,146 +215,118 @@ class _TextsTabState extends State<TextsTab> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        // 30-day retention notice
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: const Color(0xFFEFF6FF),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: const Color(0xFFBFDBFE)),
-          ),
-          child: const Row(
-            children: [
-              Icon(Icons.auto_delete_outlined, color: AppTheme.primary),
-              SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Yaratilgan matnlar 30 kundan keyin avtomatik o‘chiriladi. Lug‘at so‘zlari esa hech qachon o‘chirilmaydi.',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: Color(0xFF1E3A8A),
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-
         if (!ctrl.hasApiKey)
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
-            child: Card(
-              color: const Color(0xFFFFFBEB),
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Row(
-                  children: [
-                    const Icon(Icons.key_off_rounded,
-                        color: AppTheme.hardWordColor),
-                    const SizedBox(width: 10),
-                    const Expanded(
-                      child: Text(
-                        'Matn yaratish uchun Gemini API kaliti talab qilinadi.',
-                        style: TextStyle(fontSize: 13),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFFBEB),
+                borderRadius: BorderRadius.circular(AppTheme.controlRadius),
+                border: Border.all(color: const Color(0xFFFDE68A)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.key_off_rounded,
+                    color: AppTheme.hardWordColor,
+                    size: 19,
+                  ),
+                  const SizedBox(width: 9),
+                  const Expanded(
+                    child: Text(
+                      'Gemini kaliti kerak',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
-                    TextButton(
-                      onPressed: widget.onOpenSettings,
-                      child: const Text('Sozlamalar'),
-                    ),
-                  ],
-                ),
+                  ),
+                  TextButton(
+                    onPressed: widget.onOpenSettings,
+                    child: const Text('Sozlamalar'),
+                  ),
+                ],
               ),
             ),
           ),
 
         Card(
           child: Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   children: [
                     const Expanded(
-                      child: Text(
-                        'Yangi matn yaratish',
-                        style: TextStyle(
-                          fontSize: 16.5,
-                          fontWeight: FontWeight.w800,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Yangi matn yaratish',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          SizedBox(height: 2),
+                          Text(
+                            'Lug‘at so‘zlaringiz asosida',
+                            style: TextStyle(
+                              color: AppTheme.onSurfaceVariant,
+                              fontSize: 12.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Tooltip(
+                      message: 'Yaratilgan matnlar 30 kundan keyin o‘chiriladi. Lug‘at so‘zlari saqlanadi.',
+                      child: Padding(
+                        padding: EdgeInsets.all(12),
+                        child: Icon(
+                          Icons.info_outline_rounded,
+                          color: AppTheme.onSurfaceVariant,
                         ),
                       ),
                     ),
-                    LanguagePairSelector(
-                      selectedPair: pair,
-                      onChanged: (newPair) {
-                        ctrl.setSelectedPair(newPair);
-                        setState(() {
-                          _selectedWordIds.clear();
-                          _studyLangCodeOverride = null;
-                        });
-                      },
-                      compact: true,
-                    ),
                   ],
                 ),
-                const SizedBox(height: 12),
-                const Text(
-                  'Matn turi',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: Color(0xFF64748B),
-                    fontWeight: FontWeight.w600,
+                Text(
+                  pair.displayLabel,
+                  style: const TextStyle(
+                    color: AppTheme.primary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: GeneratedTextType.values
+                const SizedBox(height: 10),
+                DropdownButtonFormField<GeneratedTextType>(
+                  initialValue: _textType,
+                  decoration: const InputDecoration(
+                    labelText: 'Matn turi',
+                    prefixIcon: Icon(Icons.auto_stories_rounded, size: 20),
+                    isDense: true,
+                  ),
+                  items: GeneratedTextType.values
                       .map(
-                        (type) => ChoiceChip(
-                          label: Text(type.label),
-                          selected: _textType == type,
-                          onSelected: (_) => setState(() => _textType = type),
+                        (type) => DropdownMenuItem(
+                          value: type,
+                          child: Text(type.label),
                         ),
                       )
                       .toList(),
-                ),
-                const SizedBox(height: 12),
-                const Text(
-                  'Asosiy matn tili',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: Color(0xFF64748B),
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                SegmentedButton<String>(
-                  segments: [
-                    ButtonSegment(
-                      value: pair.sourceCode,
-                      label: Text(pair.sourceDisplayName),
-                    ),
-                    ButtonSegment(
-                      value: pair.targetCode,
-                      label: Text(pair.targetDisplayName),
-                    ),
-                  ],
-                  selected: {studyLang},
-                  onSelectionChanged: (s) {
-                    setState(() => _studyLangCodeOverride = s.first);
+                  onChanged: (value) {
+                    if (value != null) setState(() => _textType = value);
                   },
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 8),
                 Row(
                   children: [
                     Expanded(
                       child: Text(
-                        'Tanlangan so‘zlar (${activeWords.length} ta)',
+                        '${activeWords.length} ta so‘z kiritiladi',
                         style: const TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w700,
@@ -351,33 +334,59 @@ class _TextsTabState extends State<TextsTab> {
                       ),
                     ),
                     OutlinedButton.icon(
-                      onPressed:
-                          pool.isEmpty ? null : () => _openWordPicker(pool),
+                      onPressed: pool.isEmpty
+                          ? null
+                          : () => _openWordPicker(pool),
                       icon: const Icon(Icons.checklist_rounded, size: 18),
-                      label: const Text('So‘z tanlash'),
+                      label: const Text('O‘zgartirish'),
                     ),
                   ],
                 ),
-                if (activeWords.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: activeWords
-                        .map(
-                          (w) => Chip(
-                            label: Text(w.textForLanguage(studyLang)),
-                            visualDensity: VisualDensity.compact,
-                          ),
-                        )
-                        .toList(),
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  childrenPadding: const EdgeInsets.only(bottom: 8),
+                  title: const Text(
+                    'Qo‘shimcha sozlamalar',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
-                ],
-                const SizedBox(height: 14),
+                  subtitle: Text(
+                    'Matn tili: ${studyLang == pair.sourceCode ? pair.sourceDisplayName : pair.targetDisplayName}',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  children: [
+                    SegmentedButton<String>(
+                      segments: [
+                        ButtonSegment(
+                          value: pair.sourceCode,
+                          label: Text(pair.sourceDisplayName),
+                        ),
+                        ButtonSegment(
+                          value: pair.targetCode,
+                          label: Text(pair.targetDisplayName),
+                        ),
+                      ],
+                      selected: {studyLang},
+                      onSelectionChanged: (selection) {
+                        setState(
+                          () => _studyLangCodeOverride = selection.first,
+                        );
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
-                    onPressed: _isGenerating ? null : _generateText,
+                    onPressed: _isGenerating || pool.isEmpty
+                        ? null
+                        : _generateText,
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(48),
+                    ),
                     icon: _isGenerating
                         ? const SizedBox(
                             width: 18,
@@ -433,8 +442,11 @@ class _TextsTabState extends State<TextsTab> {
               padding: const EdgeInsets.all(24),
               child: Column(
                 children: const [
-                  Icon(Icons.article_outlined,
-                      size: 40, color: Color(0xFF94A3B8)),
+                  Icon(
+                    Icons.article_outlined,
+                    size: 40,
+                    color: Color(0xFF94A3B8),
+                  ),
                   SizedBox(height: 8),
                   Text(
                     'Hozircha saqlangan matn yo‘q',
@@ -464,7 +476,11 @@ class _TextsTabState extends State<TextsTab> {
                       MaterialPageRoute(
                         builder: (_) => GeneratedTextDetailScreen(
                           entry: entry,
-                          onDelete: () => ctrl.deleteGeneratedText(entry.id!),
+                          onDelete: () async {
+                            if (entry.id != null) {
+                              await ctrl.deleteGeneratedText(entry.id!);
+                            }
+                          },
                         ),
                       ),
                     );
@@ -501,10 +517,11 @@ class _TextsTabState extends State<TextsTab> {
                                 vertical: 3,
                               ),
                               decoration: BoxDecoration(
-                                color: (urgent
-                                        ? AppTheme.hardWordColor
-                                        : AppTheme.secondary)
-                                    .withValues(alpha: 0.12),
+                                color:
+                                    (urgent
+                                            ? AppTheme.hardWordColor
+                                            : AppTheme.secondary)
+                                        .withValues(alpha: 0.12),
                                 borderRadius: BorderRadius.circular(10),
                               ),
                               child: Row(
@@ -534,8 +551,10 @@ class _TextsTabState extends State<TextsTab> {
                             const Spacer(),
                             IconButton(
                               visualDensity: VisualDensity.compact,
-                              icon: const Icon(Icons.delete_outline_rounded,
-                                  size: 20),
+                              icon: const Icon(
+                                Icons.delete_outline_rounded,
+                                size: 20,
+                              ),
                               onPressed: () {
                                 if (entry.id != null) {
                                   ctrl.deleteGeneratedText(entry.id!);
@@ -628,8 +647,11 @@ class GeneratedTextDetailScreen extends StatelessWidget {
             ),
             child: Row(
               children: [
-                const Icon(Icons.timer_outlined,
-                    size: 18, color: AppTheme.secondary),
+                const Icon(
+                  Icons.timer_outlined,
+                  size: 18,
+                  color: AppTheme.secondary,
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(

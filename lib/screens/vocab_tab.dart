@@ -19,10 +19,12 @@ class VocabTab extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onOpenSettings,
+    required this.onOpenGames,
   });
 
   final AppController controller;
   final VoidCallback onOpenSettings;
+  final ValueChanged<int> onOpenGames;
 
   @override
   State<VocabTab> createState() => _VocabTabState();
@@ -30,7 +32,10 @@ class VocabTab extends StatefulWidget {
 
 class _VocabTabState extends State<VocabTab> {
   final TextEditingController _searchController = TextEditingController();
+  final TextEditingController _deckSearchController = TextEditingController();
   int? _selectedDeckId;
+  int? _lastOpenedDeckId;
+  bool _showDeckOverview = true;
   WordStatus? _selectedStatus;
   String? _selectedCategory;
   String _searchQuery = '';
@@ -40,6 +45,7 @@ class _VocabTabState extends State<VocabTab> {
   @override
   void dispose() {
     _searchController.dispose();
+    _deckSearchController.dispose();
     super.dispose();
   }
 
@@ -82,6 +88,8 @@ class _VocabTabState extends State<VocabTab> {
       if (mounted) {
         setState(() {
           _selectedDeckId = deck.id;
+          _lastOpenedDeckId = deck.id;
+          _showDeckOverview = false;
           _flashcardIndex = 0;
         });
       }
@@ -105,7 +113,8 @@ class _VocabTabState extends State<VocabTab> {
       ),
       builder: (ctx) => _WordFormSheet(
         controller: ctrl,
-        initialDeckId: existing?.deckId ?? _selectedDeckId ?? ctrl.decks.first.id!,
+        initialDeckId:
+            existing?.deckId ?? _selectedDeckId ?? ctrl.decks.first.id!,
         existing: existing,
       ),
     );
@@ -171,8 +180,14 @@ class _VocabTabState extends State<VocabTab> {
       ),
     );
     if (ok == true && deck.id != null) {
+      if (_lastOpenedDeckId == deck.id) {
+        _lastOpenedDeckId = null;
+      }
       if (_selectedDeckId == deck.id) {
-        setState(() => _selectedDeckId = null);
+        setState(() {
+          _selectedDeckId = null;
+          _showDeckOverview = true;
+        });
       }
       await widget.controller.deleteDeck(deck.id!);
     }
@@ -243,7 +258,10 @@ class _VocabTabState extends State<VocabTab> {
             ),
             const Divider(height: 1),
             ListTile(
-              leading: const Icon(Icons.style_outlined, color: AppTheme.primary),
+              leading: const Icon(
+                Icons.style_outlined,
+                color: AppTheme.primary,
+              ),
               title: const Text('Flashcardda ochish'),
               onTap: () {
                 Navigator.pop(ctx);
@@ -262,8 +280,14 @@ class _VocabTabState extends State<VocabTab> {
               },
             ),
             ListTile(
-              leading: const Icon(Icons.delete_outline_rounded, color: Colors.red),
-              title: const Text('O‘chirish', style: TextStyle(color: Colors.red)),
+              leading: const Icon(
+                Icons.delete_outline_rounded,
+                color: Colors.red,
+              ),
+              title: const Text(
+                'O‘chirish',
+                style: TextStyle(color: Colors.red),
+              ),
               onTap: () {
                 Navigator.pop(ctx);
                 _confirmDeleteWord(word);
@@ -287,42 +311,495 @@ class _VocabTabState extends State<VocabTab> {
     }
   }
 
+  String _deckDateLabel(DateTime date) {
+    const months = [
+      'yanvar',
+      'fevral',
+      'mart',
+      'aprel',
+      'may',
+      'iyun',
+      'iyul',
+      'avgust',
+      'sentabr',
+      'oktabr',
+      'noyabr',
+      'dekabr',
+    ];
+    final localDate = date.toLocal();
+    return '${localDate.day}-${months[localDate.month - 1]}, ${localDate.year}';
+  }
+
+  Widget _buildDeckOverview(
+    AppController ctrl,
+    LanguagePair pair,
+    List<WordEntry> pairWords,
+  ) {
+    final query = _deckSearchController.text.trim().toLowerCase();
+    final decks = List.of(ctrl.decks)
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    final visibleDecks = decks.where((deck) {
+      if (query.isEmpty) return true;
+      final dateLabel = _deckDateLabel(deck.createdAt).toLowerCase();
+      return deck.title.toLowerCase().contains(query) ||
+          dateLabel.contains(query);
+    }).toList();
+    final recommendedDeck = _recommendedDeck(decks, pairWords);
+
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 18, 16, 28),
+        children: [
+          if (query.isEmpty && recommendedDeck != null)
+            _buildRecommendedPracticeCard(recommendedDeck, pair, pairWords)
+          else
+            Container(
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: AppTheme.surfaceContainerLowest,
+                borderRadius: BorderRadius.circular(AppTheme.featureRadius),
+                border: Border.all(color: AppTheme.outlineVariant),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 48,
+                    height: 48,
+                    decoration: BoxDecoration(
+                      color: AppTheme.primarySoft,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: const Icon(
+                      Icons.auto_stories_rounded,
+                      color: AppTheme.primary,
+                      size: 25,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Qaysi to‘plamni o‘rganamiz?',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            color: AppTheme.onSurface,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '${pair.displayLabel} • ${pairWords.length} ta so‘z',
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            color: AppTheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _deckSearchController,
+                  onChanged: (_) => setState(() {}),
+                  style: const TextStyle(fontSize: 14),
+                  decoration: InputDecoration(
+                    hintText: 'Nomi yoki sana bo‘yicha qidirish',
+                    prefixIcon: const Icon(Icons.search_rounded, size: 19),
+                    suffixIcon: _deckSearchController.text.isNotEmpty
+                        ? IconButton(
+                            tooltip: 'Tozalash',
+                            onPressed: () {
+                              _deckSearchController.clear();
+                              setState(() {});
+                            },
+                            icon: const Icon(Icons.close_rounded, size: 18),
+                          )
+                        : null,
+                    filled: true,
+                    fillColor: AppTheme.surfaceContainerLowest,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              IconButton.filledTonal(
+                tooltip: 'Yangi to‘plam',
+                onPressed: _showCreateDeckDialog,
+                icon: const Icon(Icons.add_rounded),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          if (visibleDecks.isEmpty)
+            Container(
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                color: AppTheme.surfaceContainerLowest,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: AppTheme.outlineVariant),
+              ),
+              child: Column(
+                children: [
+                  const Icon(
+                    Icons.search_off_rounded,
+                    size: 36,
+                    color: AppTheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    ctrl.decks.isEmpty
+                        ? 'Hozircha to‘plam yo‘q'
+                        : 'Bu nom yoki sanada to‘plam topilmadi',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed: _showCreateDeckDialog,
+                    icon: const Icon(Icons.add_rounded, size: 18),
+                    label: const Text('To‘plam yaratish'),
+                  ),
+                ],
+              ),
+            )
+          else
+            ...visibleDecks.map((deck) {
+              final words = pairWords.where((word) => word.deckId == deck.id);
+              final wordList = words.toList();
+              final learned = wordList
+                  .where((word) => word.status == WordStatus.mastered)
+                  .length;
+              final progress = wordList.isEmpty
+                  ? 0.0
+                  : learned / wordList.length;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Material(
+                  color: AppTheme.surfaceContainerLowest,
+                  borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+                    onTap: () => setState(() {
+                      _selectedDeckId = deck.id;
+                      _lastOpenedDeckId = deck.id;
+                      _showDeckOverview = false;
+                      _selectedStatus = null;
+                      _selectedCategory = null;
+                      _searchController.clear();
+                      _searchQuery = '';
+                      _flashcardIndex = 0;
+                    }),
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(14, 13, 12, 10),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(
+                          AppTheme.cardRadius,
+                        ),
+                        border: Border.all(color: AppTheme.outlineVariant),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                width: 38,
+                                height: 38,
+                                decoration: BoxDecoration(
+                                  color: AppTheme.primarySoft,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: const Icon(
+                                  Icons.folder_copy_outlined,
+                                  color: AppTheme.primary,
+                                  size: 20,
+                                ),
+                              ),
+                              const SizedBox(width: 11),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      deck.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      '${_deckDateLabel(deck.createdAt)} • ${wordList.length} ta so‘z',
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        color: AppTheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              PopupMenuButton<String>(
+                                tooltip: 'To‘plam amallari',
+                                onSelected: (action) {
+                                  if (action == 'rename') {
+                                    _showRenameDeckDialog(deck);
+                                  } else if (action == 'delete') {
+                                    _confirmDeleteDeck(deck);
+                                  }
+                                },
+                                itemBuilder: (context) => [
+                                  const PopupMenuItem(
+                                    value: 'rename',
+                                    child: Text('Nomini o‘zgartirish'),
+                                  ),
+                                  if (ctrl.decks.length > 1)
+                                    const PopupMenuItem(
+                                      value: 'delete',
+                                      child: Text('O‘chirish'),
+                                    ),
+                                ],
+                                icon: const Icon(
+                                  Icons.more_horiz_rounded,
+                                  color: AppTheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 11),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(4),
+                            child: LinearProgressIndicator(
+                              value: progress,
+                              minHeight: 4,
+                              backgroundColor: AppTheme.surfaceContainer,
+                              color: AppTheme.secondary,
+                            ),
+                          ),
+                          const SizedBox(height: 7),
+                          Row(
+                            children: [
+                              Text(
+                                '$learned / ${wordList.length} yodlangan',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: AppTheme.onSurfaceVariant,
+                                ),
+                              ),
+                              const Spacer(),
+                              TextButton.icon(
+                                onPressed: () => widget.onOpenGames(deck.id!),
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 8,
+                                  ),
+                                  minimumSize: const Size(
+                                    0,
+                                    AppTheme.minimumTouchTarget,
+                                  ),
+                                  tapTargetSize: MaterialTapTargetSize.padded,
+                                ),
+                                icon: const Icon(
+                                  Icons.extension_rounded,
+                                  size: 15,
+                                ),
+                                label: const Text(
+                                  'O‘yinlar',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+
+  Deck? _recommendedDeck(List<Deck> decks, List<WordEntry> pairWords) {
+    final lastOpened = _lastOpenedDeckId;
+    if (lastOpened != null) {
+      for (final deck in decks) {
+        if (deck.id == lastOpened &&
+            pairWords.any((word) => word.deckId == deck.id)) {
+          return deck;
+        }
+      }
+    }
+
+    Deck? recommended;
+    var mostUnmastered = -1;
+    for (final deck in decks) {
+      final deckWords = pairWords.where((word) => word.deckId == deck.id);
+      final wordCount = deckWords.length;
+      if (wordCount == 0) continue;
+      final unmastered = deckWords
+          .where((word) => word.status != WordStatus.mastered)
+          .length;
+      if (unmastered > mostUnmastered) {
+        recommended = deck;
+        mostUnmastered = unmastered;
+      }
+    }
+    return recommended;
+  }
+
+  Widget _buildRecommendedPracticeCard(
+    Deck deck,
+    LanguagePair pair,
+    List<WordEntry> pairWords,
+  ) {
+    final deckWords = pairWords
+        .where((word) => word.deckId == deck.id)
+        .toList();
+    final unmastered = deckWords
+        .where((word) => word.status != WordStatus.mastered)
+        .length;
+    final isLastOpened = _lastOpenedDeckId == deck.id;
+    final detail = unmastered > 0
+        ? '$unmastered ta yangi yoki qiyin so‘z • ${pair.displayLabel}'
+        : '${deckWords.length} ta so‘zni qayta ko‘ring • ${pair.displayLabel}';
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppTheme.primary,
+        borderRadius: BorderRadius.circular(AppTheme.featureRadius),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                isLastOpened ? Icons.history_rounded : Icons.bolt_rounded,
+                color: const Color(0xFFBDE9E7),
+                size: 18,
+              ),
+              const SizedBox(width: 7),
+              Text(
+                isLastOpened ? 'OXIRGI TO‘PLAM' : 'MASHQ UCHUN TAVSIYA',
+                style: const TextStyle(
+                  color: Color(0xFFBDE9E7),
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.7,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 7),
+          Text(
+            deck.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            detail,
+            style: const TextStyle(color: Color(0xFFE3F1F2), fontSize: 12.5),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: () => setState(() {
+                _selectedDeckId = deck.id;
+                _lastOpenedDeckId = deck.id;
+                _showDeckOverview = false;
+                _selectedStatus = null;
+                _selectedCategory = null;
+                _searchController.clear();
+                _searchQuery = '';
+                _viewMode = _VocabViewMode.flashcards;
+                _flashcardIndex = 0;
+              }),
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.white,
+                foregroundColor: AppTheme.primary,
+                minimumSize: const Size.fromHeight(AppTheme.minimumTouchTarget),
+              ),
+              icon: const Icon(Icons.style_rounded, size: 18),
+              label: Text(isLastOpened ? 'Davom ettirish' : 'Mashqni boshlash'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     final pair = ctrl.selectedPair;
     final pairWords = ctrl.activePairWords;
 
+    Deck? selectedDeck;
+    for (final deck in ctrl.decks) {
+      if (deck.id == _selectedDeckId) selectedDeck = deck;
+    }
+    if (_showDeckOverview || selectedDeck == null) {
+      return _buildDeckOverview(ctrl, pair, pairWords);
+    }
+
     final deckFiltered = _selectedDeckId == null
         ? pairWords
         : pairWords.where((w) => w.deckId == _selectedDeckId).toList();
 
-    final categories = deckFiltered
-        .map((w) => w.extraNote.trim())
-        .where((note) => note.isNotEmpty)
-        .toSet()
-        .toList()
-      ..sort();
+    final categories =
+        deckFiltered
+            .map((w) => w.extraNote.trim())
+            .where((note) => note.isNotEmpty)
+            .toSet()
+            .toList()
+          ..sort();
 
-    final effectiveCategory =
-        categories.contains(_selectedCategory) ? _selectedCategory : null;
+    final effectiveCategory = categories.contains(_selectedCategory)
+        ? _selectedCategory
+        : null;
 
-    final newCount =
-        deckFiltered.where((w) => w.status == WordStatus.newWord).length;
-    final hardCount =
-        deckFiltered.where((w) => w.status == WordStatus.hard).length;
-    final masteredCount =
-        deckFiltered.where((w) => w.status == WordStatus.mastered).length;
+    final newCount = deckFiltered
+        .where((w) => w.status == WordStatus.newWord)
+        .length;
+    final hardCount = deckFiltered
+        .where((w) => w.status == WordStatus.hard)
+        .length;
+    final masteredCount = deckFiltered
+        .where((w) => w.status == WordStatus.mastered)
+        .length;
 
     final query = _searchQuery.trim().toLowerCase();
     final filteredWords = deckFiltered.where((w) {
       if (_selectedStatus != null && w.status != _selectedStatus) return false;
-      if (effectiveCategory != null && w.extraNote.trim() != effectiveCategory) {
+      if (effectiveCategory != null &&
+          w.extraNote.trim() != effectiveCategory) {
         return false;
       }
       if (query.isNotEmpty) {
-        final haystack =
-            '${w.wordSource} ${w.wordTarget} ${w.extraNote}'.toLowerCase();
+        final haystack = '${w.wordSource} ${w.wordTarget} ${w.extraNote}'
+            .toLowerCase();
         if (!haystack.contains(query)) return false;
       }
       return true;
@@ -344,47 +821,62 @@ class _VocabTabState extends State<VocabTab> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Deck horizontal strip (compact 30px height)
-                SizedBox(
-                  height: 30,
-                  child: ListView(
-                    scrollDirection: Axis.horizontal,
-                    children: [
-                      _CompactPill(
-                        label: 'Barchasi',
-                        selected: _selectedDeckId == null,
-                        onTap: () => setState(() {
-                          _selectedDeckId = null;
-                          _flashcardIndex = 0;
-                        }),
-                      ),
-                      const SizedBox(width: 6),
-                      ...ctrl.decks.map((deck) {
-                        final isSelected = _selectedDeckId == deck.id;
-                        return Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: _CompactPill(
-                            label: deck.title,
-                            selected: isSelected,
-                            onTap: () => setState(() {
-                              _selectedDeckId = isSelected ? null : deck.id;
-                              _flashcardIndex = 0;
-                            }),
-                            onLongPress: () => _showRenameDeckDialog(deck),
-                            onDelete: ctrl.decks.length > 1
-                                ? () => _confirmDeleteDeck(deck)
-                                : null,
-                          ),
-                        );
+                Row(
+                  children: [
+                    IconButton(
+                      tooltip: 'To‘plamlar',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => setState(() {
+                        _selectedDeckId = null;
+                        _showDeckOverview = true;
+                        _flashcardIndex = 0;
                       }),
-                      _CompactPill(
-                        label: '+ To‘plam',
-                        selected: false,
-                        isAction: true,
-                        onTap: _showCreateDeckDialog,
+                      icon: const Icon(Icons.arrow_back_rounded, size: 20),
+                    ),
+                    const SizedBox(width: 3),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            selectedDeck.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          Text(
+                            '${deckFiltered.length} ta so‘z • ${_deckDateLabel(selectedDeck.createdAt)}',
+                            style: const TextStyle(
+                              fontSize: 10.8,
+                              color: AppTheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
+                    ),
+                    TextButton.icon(
+                      onPressed: selectedDeck.id == null
+                          ? null
+                          : () => widget.onOpenGames(selectedDeck!.id!),
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 5,
+                        ),
+                        minimumSize: const Size(0, 32),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      icon: const Icon(Icons.extension_rounded, size: 15),
+                      label: const Text(
+                        'O‘yinlar',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 8),
                 // Search + AI Import + View mode switcher
@@ -408,7 +900,10 @@ class _VocabTabState extends State<VocabTab> {
                               fontSize: 13,
                               color: AppTheme.onSurfaceVariant,
                             ),
-                            prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                            prefixIcon: const Icon(
+                              Icons.search_rounded,
+                              size: 18,
+                            ),
                             prefixIconConstraints: const BoxConstraints(
                               minWidth: 34,
                               minHeight: 34,
@@ -420,7 +915,10 @@ class _VocabTabState extends State<VocabTab> {
                             suffixIcon: _searchQuery.isNotEmpty
                                 ? IconButton(
                                     padding: EdgeInsets.zero,
-                                    icon: const Icon(Icons.clear_rounded, size: 16),
+                                    icon: const Icon(
+                                      Icons.clear_rounded,
+                                      size: 16,
+                                    ),
                                     onPressed: () {
                                       _searchController.clear();
                                       setState(() {
@@ -451,9 +949,8 @@ class _VocabTabState extends State<VocabTab> {
                             icon: Icons.view_agenda_outlined,
                             label: 'Ro‘yxat',
                             selected: _viewMode == _VocabViewMode.list,
-                            onTap: () => setState(
-                              () => _viewMode = _VocabViewMode.list,
-                            ),
+                            onTap: () =>
+                                setState(() => _viewMode = _VocabViewMode.list),
                           ),
                           _ViewModeSegment(
                             icon: Icons.style_outlined,
@@ -478,7 +975,10 @@ class _VocabTabState extends State<VocabTab> {
                             borderRadius: BorderRadius.circular(11),
                           ),
                         ),
-                        child: const Icon(Icons.auto_fix_high_rounded, size: 18),
+                        child: const Icon(
+                          Icons.auto_fix_high_rounded,
+                          size: 18,
+                        ),
                       ),
                     ),
                   ],
@@ -507,8 +1007,8 @@ class _VocabTabState extends State<VocabTab> {
                         onTap: () => setState(() {
                           _selectedStatus =
                               _selectedStatus == WordStatus.newWord
-                                  ? null
-                                  : WordStatus.newWord;
+                              ? null
+                              : WordStatus.newWord;
                           _flashcardIndex = 0;
                         }),
                       ),
@@ -532,8 +1032,8 @@ class _VocabTabState extends State<VocabTab> {
                         onTap: () => setState(() {
                           _selectedStatus =
                               _selectedStatus == WordStatus.mastered
-                                  ? null
-                                  : WordStatus.mastered;
+                              ? null
+                              : WordStatus.mastered;
                           _flashcardIndex = 0;
                         }),
                       ),
@@ -552,8 +1052,9 @@ class _VocabTabState extends State<VocabTab> {
                               label: '#$cat',
                               selected: effectiveCategory == cat,
                               onTap: () => setState(() {
-                                _selectedCategory =
-                                    effectiveCategory == cat ? null : cat;
+                                _selectedCategory = effectiveCategory == cat
+                                    ? null
+                                    : cat;
                                 _flashcardIndex = 0;
                               }),
                             ),
@@ -571,13 +1072,12 @@ class _VocabTabState extends State<VocabTab> {
             child: filteredWords.isEmpty
                 ? _EmptyVocabState(
                     pair: pair,
-                    hasAnyInPair: pairWords.isNotEmpty,
+                    hasAnyInDeck: deckFiltered.isNotEmpty,
                     onAddWord: _showWordFormSheet,
                     onImportText: _openImportScreen,
                     onResetFilters: () {
                       _searchController.clear();
                       setState(() {
-                        _selectedDeckId = null;
                         _selectedStatus = null;
                         _selectedCategory = null;
                         _searchQuery = '';
@@ -586,66 +1086,66 @@ class _VocabTabState extends State<VocabTab> {
                     },
                   )
                 : _viewMode == _VocabViewMode.flashcards
-                    ? _VocabFlashcardDeck(
-                        words: filteredWords,
+                ? _VocabFlashcardDeck(
+                    words: filteredWords,
+                    pair: pair,
+                    deckNames: deckNames,
+                    initialIndex: _flashcardIndex,
+                    onIndexChanged: (i) => _flashcardIndex = i,
+                    onStatusChanged: (word, status) {
+                      if (word.id != null) {
+                        ctrl.setWordStatus(word.id!, status);
+                      }
+                    },
+                    onEditWord: (word) => _showWordFormSheet(existing: word),
+                    onDeleteWord: _confirmDeleteWord,
+                  )
+                : ListView.separated(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 88),
+                    itemCount: filteredWords.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 6),
+                    itemBuilder: (context, index) {
+                      final word = filteredWords[index];
+                      return _CompactWordCard(
+                        word: word,
                         pair: pair,
-                        deckNames: deckNames,
-                        initialIndex: _flashcardIndex,
-                        onIndexChanged: (i) => _flashcardIndex = i,
-                        onStatusChanged: (word, status) {
+                        speechLanguageCode: word
+                            .alignedForPair(pair)
+                            .promptCode,
+                        onTapOpenFlashcard: () {
+                          setState(() {
+                            _flashcardIndex = index;
+                            _viewMode = _VocabViewMode.flashcards;
+                          });
+                        },
+                        onLongPress: () =>
+                            _showWordActionsSheet(word, pair, index),
+                        onSpeak: () {
+                          final aligned = word.alignedForPair(pair);
+                          SpeechService.instance.speak(
+                            aligned.prompt,
+                            languageCode: aligned.promptCode,
+                            utteranceId: 'word_${word.id}_${aligned.prompt}',
+                          );
+                        },
+                        onCycleStatus: () {
+                          if (word.id != null) {
+                            ctrl.setWordStatus(
+                              word.id!,
+                              _nextStatus(word.status),
+                            );
+                          }
+                        },
+                        onStatusSelected: (status) {
                           if (word.id != null) {
                             ctrl.setWordStatus(word.id!, status);
                           }
                         },
-                        onEditWord: (word) => _showWordFormSheet(existing: word),
-                        onDeleteWord: _confirmDeleteWord,
-                      )
-                    : ListView.separated(
-                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 88),
-                        itemCount: filteredWords.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 6),
-                        itemBuilder: (context, index) {
-                          final word = filteredWords[index];
-                          return _CompactWordCard(
-                            word: word,
-                            pair: pair,
-                            onTapOpenFlashcard: () {
-                              setState(() {
-                                _flashcardIndex = index;
-                                _viewMode = _VocabViewMode.flashcards;
-                              });
-                            },
-                            onLongPress: () =>
-                                _showWordActionsSheet(word, pair, index),
-                            onSpeak: () {
-                              final aligned = word.alignedForPair(pair);
-                              final srcCode = word.sourceLang == pair.sourceCode
-                                  ? pair.sourceCode
-                                  : pair.targetCode;
-                              SpeechService.instance.speak(
-                                aligned.prompt,
-                                languageCode: srcCode,
-                                utteranceId: 'word_${word.id}_${aligned.prompt}',
-                              );
-                            },
-                            onCycleStatus: () {
-                              if (word.id != null) {
-                                ctrl.setWordStatus(
-                                  word.id!,
-                                  _nextStatus(word.status),
-                                );
-                              }
-                            },
-                            onStatusSelected: (status) {
-                              if (word.id != null) {
-                                ctrl.setWordStatus(word.id!, status);
-                              }
-                            },
-                            onEdit: () => _showWordFormSheet(existing: word),
-                            onDelete: () => _confirmDeleteWord(word),
-                          );
-                        },
-                      ),
+                        onEdit: () => _showWordFormSheet(existing: word),
+                        onDelete: () => _confirmDeleteWord(word),
+                      );
+                    },
+                  ),
           ),
         ],
       ),
@@ -668,36 +1168,22 @@ class _CompactPill extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.onTap,
-    this.onLongPress,
-    this.onDelete,
-    this.isAction = false,
   });
 
   final String label;
   final bool selected;
   final VoidCallback onTap;
-  final VoidCallback? onLongPress;
-  final VoidCallback? onDelete;
-  final bool isAction;
 
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: selected
-          ? AppTheme.primarySoft
-          : (isAction
-              ? AppTheme.secondarySoft
-              : AppTheme.surfaceContainerLow),
+      color: selected ? AppTheme.primarySoft : AppTheme.surfaceContainerLow,
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
         onTap: onTap,
-        onLongPress: onLongPress,
         child: Container(
-          padding: EdgeInsets.only(
-            left: 10,
-            right: onDelete != null ? 4 : 10,
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
           alignment: Alignment.center,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(16),
@@ -705,34 +1191,13 @@ class _CompactPill extends StatelessWidget {
               color: selected ? AppTheme.primary : AppTheme.outlineVariant,
             ),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                  color: selected
-                      ? AppTheme.primary
-                      : (isAction ? AppTheme.secondary : AppTheme.onSurface),
-                ),
-              ),
-              if (onDelete != null) ...[
-                const SizedBox(width: 2),
-                GestureDetector(
-                  onTap: onDelete,
-                  child: const Padding(
-                    padding: EdgeInsets.all(2),
-                    child: Icon(
-                      Icons.close_rounded,
-                      size: 13,
-                      color: AppTheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ],
-            ],
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: selected ? AppTheme.primary : AppTheme.onSurface,
+            ),
           ),
         ),
       ),
@@ -762,7 +1227,9 @@ class _ViewModeSegment extends StatelessWidget {
         duration: const Duration(milliseconds: 140),
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
         decoration: BoxDecoration(
-          color: selected ? AppTheme.surfaceContainerLowest : Colors.transparent,
+          color: selected
+              ? AppTheme.surfaceContainerLowest
+              : Colors.transparent,
           borderRadius: BorderRadius.circular(9),
           boxShadow: selected
               ? [
@@ -845,6 +1312,7 @@ class _CompactWordCard extends StatelessWidget {
   const _CompactWordCard({
     required this.word,
     required this.pair,
+    required this.speechLanguageCode,
     required this.onTapOpenFlashcard,
     required this.onLongPress,
     required this.onSpeak,
@@ -856,6 +1324,7 @@ class _CompactWordCard extends StatelessWidget {
 
   final WordEntry word;
   final LanguagePair pair;
+  final String speechLanguageCode;
   final VoidCallback onTapOpenFlashcard;
   final VoidCallback onLongPress;
   final VoidCallback onSpeak;
@@ -952,16 +1421,25 @@ class _CompactWordCard extends StatelessWidget {
               ),
               const SizedBox(width: 4),
               // Pronounce audio icon
-              IconButton(
-                tooltip: 'Talaffuz',
-                onPressed: onSpeak,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                icon: const Icon(
-                  Icons.volume_up_rounded,
-                  size: 18,
-                  color: AppTheme.primary,
-                ),
+              FutureBuilder<bool>(
+                future: SpeechService.instance.canSpeak(speechLanguageCode),
+                builder: (context, availability) {
+                  if (availability.data != true) return const SizedBox.shrink();
+                  return IconButton(
+                    tooltip: 'Talaffuz',
+                    onPressed: onSpeak,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 32,
+                      minHeight: 32,
+                    ),
+                    icon: const Icon(
+                      Icons.volume_up_rounded,
+                      size: 18,
+                      color: AppTheme.primary,
+                    ),
+                  );
+                },
               ),
               // 1-tap status cycle badge
               InkWell(
@@ -1030,8 +1508,11 @@ class _CompactWordCard extends StatelessWidget {
                     value: 'hard',
                     child: Row(
                       children: [
-                        Icon(Icons.local_fire_department_outlined,
-                            size: 18, color: AppTheme.hardWordColor),
+                        Icon(
+                          Icons.local_fire_department_outlined,
+                          size: 18,
+                          color: AppTheme.hardWordColor,
+                        ),
                         SizedBox(width: 8),
                         Text('Qiyin deb belgilash'),
                       ],
@@ -1041,8 +1522,11 @@ class _CompactWordCard extends StatelessWidget {
                     value: 'mastered',
                     child: Row(
                       children: [
-                        Icon(Icons.check_circle_outline_rounded,
-                            size: 18, color: AppTheme.masteredWordColor),
+                        Icon(
+                          Icons.check_circle_outline_rounded,
+                          size: 18,
+                          color: AppTheme.masteredWordColor,
+                        ),
                         SizedBox(width: 8),
                         Text('Yodlangan'),
                       ],
@@ -1052,8 +1536,11 @@ class _CompactWordCard extends StatelessWidget {
                     value: 'delete',
                     child: Row(
                       children: [
-                        Icon(Icons.delete_outline_rounded,
-                            size: 18, color: Colors.red),
+                        Icon(
+                          Icons.delete_outline_rounded,
+                          size: 18,
+                          color: Colors.red,
+                        ),
                         SizedBox(width: 8),
                         Text('O‘chirish', style: TextStyle(color: Colors.red)),
                       ],
@@ -1112,23 +1599,27 @@ class _VocabFlashcardDeckState extends State<_VocabFlashcardDeck>
       duration: const Duration(milliseconds: 280),
     );
     _syncDeckOrder(resetIndex: false);
-    _index = widget.initialIndex.clamp(
-      0,
-      math.max(0, _deckOrder.length - 1),
-    );
+    _index = widget.initialIndex.clamp(0, math.max(0, _deckOrder.length - 1));
   }
 
   @override
   void didUpdateWidget(covariant _VocabFlashcardDeck oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.words.length != widget.words.length ||
-        oldWidget.pair != widget.pair) {
-      _syncDeckOrder(resetIndex: false);
+    final oldIds = oldWidget.words.map((w) => w.id).toSet();
+    final newIds = widget.words.map((w) => w.id).toSet();
+    final sameWordSet =
+        oldWidget.words.length == widget.words.length &&
+        oldIds.length == newIds.length &&
+        oldIds.containsAll(newIds);
+    if (!sameWordSet || oldWidget.pair != widget.pair) {
+      _syncDeckOrder(resetIndex: oldWidget.pair != widget.pair);
     } else {
-      // Refresh word status updates in-place keeping order
+      // Refresh word status or text updates in-place keeping order
       final byId = {for (final w in widget.words) w.id: w};
       _deckOrder = _deckOrder
-          .map((w) => (w.id != null && byId.containsKey(w.id)) ? byId[w.id]! : w)
+          .map(
+            (w) => (w.id != null && byId.containsKey(w.id)) ? byId[w.id]! : w,
+          )
           .toList();
     }
     if (_index >= _deckOrder.length && _deckOrder.isNotEmpty) {
@@ -1192,14 +1683,18 @@ class _VocabFlashcardDeckState extends State<_VocabFlashcardDeck>
     final aligned = word.alignedForPair(widget.pair);
     final frontText = _swappedDirection ? aligned.answer : aligned.prompt;
     final backText = _swappedDirection ? aligned.prompt : aligned.answer;
-    final frontCode =
-        _swappedDirection ? widget.pair.targetShort : widget.pair.sourceShort;
-    final backCode =
-        _swappedDirection ? widget.pair.sourceShort : widget.pair.targetShort;
-    final frontLangIso =
-        _swappedDirection ? widget.pair.targetCode : widget.pair.sourceCode;
-    final backLangIso =
-        _swappedDirection ? widget.pair.sourceCode : widget.pair.targetCode;
+    final frontCode = _swappedDirection
+        ? widget.pair.targetShort
+        : widget.pair.sourceShort;
+    final backCode = _swappedDirection
+        ? widget.pair.sourceShort
+        : widget.pair.targetShort;
+    final frontLangIso = _swappedDirection
+        ? widget.pair.targetCode
+        : widget.pair.sourceCode;
+    final backLangIso = _swappedDirection
+        ? widget.pair.sourceCode
+        : widget.pair.targetCode;
 
     final statusColor = AppTheme.colorForStatus(word.status);
     final deckName = widget.deckNames[word.deckId] ?? '';
@@ -1234,6 +1729,7 @@ class _VocabFlashcardDeckState extends State<_VocabFlashcardDeck>
                         child: _FlashcardFace(
                           isBack: true,
                           langBadge: backCode,
+                          speechLanguageCode: backLangIso,
                           category: word.extraNote,
                           mainText: backText,
                           secondaryText: frontText,
@@ -1250,6 +1746,7 @@ class _VocabFlashcardDeckState extends State<_VocabFlashcardDeck>
                     : _FlashcardFace(
                         isBack: false,
                         langBadge: frontCode,
+                        speechLanguageCode: frontLangIso,
                         category: word.extraNote,
                         mainText: frontText,
                         secondaryText: null,
@@ -1274,8 +1771,10 @@ class _VocabFlashcardDeckState extends State<_VocabFlashcardDeck>
             Row(
               children: [
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
                   decoration: BoxDecoration(
                     color: AppTheme.primarySoft,
                     borderRadius: BorderRadius.circular(12),
@@ -1308,9 +1807,10 @@ class _VocabFlashcardDeckState extends State<_VocabFlashcardDeck>
                 ActionChip(
                   avatar: const Icon(Icons.swap_horiz_rounded, size: 15),
                   visualDensity: VisualDensity.compact,
+                  labelPadding: EdgeInsets.zero,
                   label: Text(
                     '$frontCode → $backCode',
-                    style: const TextStyle(fontSize: 11.5),
+                    style: const TextStyle(fontSize: 11),
                   ),
                   onPressed: () {
                     setState(() {
@@ -1457,6 +1957,7 @@ class _FlashcardFace extends StatelessWidget {
   const _FlashcardFace({
     required this.isBack,
     required this.langBadge,
+    required this.speechLanguageCode,
     required this.category,
     required this.mainText,
     required this.secondaryText,
@@ -1468,6 +1969,7 @@ class _FlashcardFace extends StatelessWidget {
 
   final bool isBack;
   final String langBadge;
+  final String speechLanguageCode;
   final String category;
   final String mainText;
   final String? secondaryText;
@@ -1503,8 +2005,10 @@ class _FlashcardFace extends StatelessWidget {
           Row(
             children: [
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
                 decoration: BoxDecoration(
                   color: isBack
                       ? AppTheme.primary
@@ -1523,8 +2027,10 @@ class _FlashcardFace extends StatelessWidget {
               if (category.isNotEmpty) ...[
                 const SizedBox(width: 6),
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
                   decoration: BoxDecoration(
                     color: AppTheme.surfaceContainerLow,
                     borderRadius: BorderRadius.circular(10),
@@ -1556,22 +2062,31 @@ class _FlashcardFace extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 4),
-              IconButton(
-                tooltip: 'Talaffuz',
-                onPressed: onSpeak,
-                visualDensity: VisualDensity.compact,
-                constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-                padding: EdgeInsets.zero,
-                style: IconButton.styleFrom(
-                  backgroundColor: isBack
-                      ? AppTheme.surfaceContainerLowest
-                      : AppTheme.primarySoft,
-                ),
-                icon: const Icon(
-                  Icons.volume_up_rounded,
-                  color: AppTheme.primary,
-                  size: 19,
-                ),
+              FutureBuilder<bool>(
+                future: SpeechService.instance.canSpeak(speechLanguageCode),
+                builder: (context, availability) {
+                  if (availability.data != true) return const SizedBox.shrink();
+                  return IconButton(
+                    tooltip: 'Talaffuz',
+                    onPressed: onSpeak,
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(
+                      minWidth: 34,
+                      minHeight: 34,
+                    ),
+                    padding: EdgeInsets.zero,
+                    style: IconButton.styleFrom(
+                      backgroundColor: isBack
+                          ? AppTheme.surfaceContainerLowest
+                          : AppTheme.primarySoft,
+                    ),
+                    icon: const Icon(
+                      Icons.volume_up_rounded,
+                      color: AppTheme.primary,
+                      size: 19,
+                    ),
+                  );
+                },
               ),
             ],
           ),
@@ -1600,8 +2115,9 @@ class _FlashcardFace extends StatelessWidget {
                       style: TextStyle(
                         fontSize: mainText.length > 26 ? 20 : 25,
                         fontWeight: FontWeight.w800,
-                        color:
-                            isBack ? AppTheme.onPrimarySoft : AppTheme.onSurface,
+                        color: isBack
+                            ? AppTheme.onPrimarySoft
+                            : AppTheme.onSurface,
                         height: 1.25,
                       ),
                     ),
@@ -1646,11 +2162,15 @@ class _FlashcardStatusBtn extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
         backgroundColor: selected ? color : color.withValues(alpha: 0.08),
         foregroundColor: selected ? Colors.white : color,
-        side: BorderSide(color: selected ? color : color.withValues(alpha: 0.35)),
+        side: BorderSide(
+          color: selected ? color : color.withValues(alpha: 0.35),
+        ),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
       child: Text(
         label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
         style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
       ),
     );
@@ -1660,14 +2180,14 @@ class _FlashcardStatusBtn extends StatelessWidget {
 class _EmptyVocabState extends StatelessWidget {
   const _EmptyVocabState({
     required this.pair,
-    required this.hasAnyInPair,
+    required this.hasAnyInDeck,
     required this.onAddWord,
     required this.onImportText,
     required this.onResetFilters,
   });
 
   final LanguagePair pair;
-  final bool hasAnyInPair;
+  final bool hasAnyInDeck;
   final VoidCallback onAddWord;
   final VoidCallback onImportText;
   final VoidCallback onResetFilters;
@@ -1681,13 +2201,13 @@ class _EmptyVocabState extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              hasAnyInPair ? Icons.filter_alt_off_rounded : Icons.book_outlined,
+              hasAnyInDeck ? Icons.filter_alt_off_rounded : Icons.book_outlined,
               size: 48,
               color: AppTheme.outline,
             ),
             const SizedBox(height: 12),
             Text(
-              hasAnyInPair
+              hasAnyInDeck
                   ? 'Tanlangan filtr bo‘yicha so‘z topilmadi'
                   : '${pair.displayLabel} juftligida hozircha so‘z yo‘q',
               textAlign: TextAlign.center,
@@ -1698,9 +2218,7 @@ class _EmptyVocabState extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              hasAnyInPair
-                  ? 'Qidiruv yoki holat filtrini tozalab ko‘ring.'
-                  : 'Yangi so‘zlarni qo‘lda qo‘shing yoki xom matndan AI yordamida kartochkalar yarating.',
+              hasAnyInDeck ? 'Qidiruv yoki holat filtrini tozalab ko‘ring.' : 'Yangi so‘zlarni qo‘lda qo‘shing yoki xom matndan AI yordamida kartochkalar yarating.',
               textAlign: TextAlign.center,
               style: const TextStyle(
                 color: AppTheme.onSurfaceVariant,
@@ -1713,7 +2231,7 @@ class _EmptyVocabState extends StatelessWidget {
               runSpacing: 10,
               alignment: WrapAlignment.center,
               children: [
-                if (hasAnyInPair)
+                if (hasAnyInDeck)
                   OutlinedButton(
                     onPressed: onResetFilters,
                     child: const Text('Filtrlarni tozalash'),
@@ -1874,7 +2392,9 @@ class _WordFormSheetState extends State<_WordFormSheet> {
                         vertical: 4,
                       ),
                       decoration: BoxDecoration(
-                        color: AppTheme.masteredWordColor.withValues(alpha: 0.12),
+                        color: AppTheme.masteredWordColor.withValues(
+                          alpha: 0.12,
+                        ),
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Text(
@@ -1894,6 +2414,7 @@ class _WordFormSheetState extends State<_WordFormSheet> {
               ),
               const SizedBox(height: 6),
               DropdownButtonFormField<int>(
+                isExpanded: true,
                 initialValue: ctrl.decks.any((d) => d.id == _deckId)
                     ? _deckId
                     : ctrl.decks.first.id,
@@ -1905,7 +2426,7 @@ class _WordFormSheetState extends State<_WordFormSheet> {
                     .map(
                       (d) => DropdownMenuItem<int>(
                         value: d.id,
-                        child: Text(d.title),
+                        child: Text(d.title, overflow: TextOverflow.ellipsis),
                       ),
                     )
                     .toList(),
@@ -1990,8 +2511,9 @@ class _WordFormSheetState extends State<_WordFormSheet> {
                   if (!isEdit) ...[
                     Expanded(
                       child: OutlinedButton(
-                        onPressed:
-                            _saving ? null : () => _submit(keepOpen: true),
+                        onPressed: _saving
+                            ? null
+                            : () => _submit(keepOpen: true),
                         child: const Text('Saqlash + yana'),
                       ),
                     ),
@@ -1999,8 +2521,9 @@ class _WordFormSheetState extends State<_WordFormSheet> {
                   ],
                   Expanded(
                     child: FilledButton(
-                      onPressed:
-                          _saving ? null : () => _submit(keepOpen: false),
+                      onPressed: _saving
+                          ? null
+                          : () => _submit(keepOpen: false),
                       child: Text(isEdit ? 'Yangilash' : 'Saqlash'),
                     ),
                   ),

@@ -17,9 +17,9 @@ class AppController extends ChangeNotifier {
     AppDatabase? database,
     SecureKeyService? keyService,
     GeminiService? geminiService,
-  })  : _db = database ?? AppDatabase(),
-        _keyService = keyService ?? SecureKeyService(),
-        _gemini = geminiService ?? GeminiService();
+  }) : _db = database ?? AppDatabase(),
+       _keyService = keyService ?? SecureKeyService(),
+       _gemini = geminiService ?? GeminiService();
 
   final AppDatabase _db;
   final SecureKeyService _keyService;
@@ -99,7 +99,12 @@ class AppController extends ChangeNotifier {
 
   Future<void> _loadApiKey() async {
     // Try user-saved key first; fall back to built-in key only if non-empty.
-    final stored = await _keyService.getApiKey();
+    String? stored;
+    try {
+      stored = await _keyService.getApiKey();
+    } catch (_) {
+      stored = null;
+    }
     _hasCustomApiKey = stored != null && stored.isNotEmpty;
     if (_hasCustomApiKey) {
       _apiKey = stored;
@@ -339,40 +344,39 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<ChatMessage> sendAudioChatMessage({
-    required List<int> audioBytes,
-    required String mimeType,
-    required List<WordEntry> vocabularyContext,
-  }) async {
-    final result = await _gemini.sendAudioTutorMessage(
-      apiKey: _apiKey ?? '',
-      history: List<ChatMessage>.from(_chatMessages),
-      audioBytes: audioBytes,
-      mimeType: mimeType,
-      vocabularyContext: vocabularyContext,
-      activePair: _selectedPair,
-    );
+  void addLiveVoiceTurn({
+    required String transcript,
+    required String reply,
+    required String languageCode,
+  }) {
+    final userText = transcript.trim();
+    final answer = reply.trim();
+    if (userText.isEmpty && answer.isEmpty) return;
 
     final now = DateTime.now();
-    _chatMessages.add(
-      ChatMessage(
-        isUser: true,
-        isAudio: true,
-        timestamp: now,
-        userText: result.transcript,
-      ),
-    );
-    final aiMsg = ChatMessage(
-      isUser: false,
-      timestamp: now,
-      englishText: result.reply.english,
-      russianText: result.reply.russian,
-      uzbekText: result.reply.uzbek,
-      referencedWords: result.reply.referencedWords,
-    );
-    _chatMessages.add(aiMsg);
+    if (userText.isNotEmpty) {
+      _chatMessages.add(
+        ChatMessage(
+          isUser: true,
+          isAudio: true,
+          timestamp: now,
+          userText: userText,
+        ),
+      );
+    }
+    if (answer.isNotEmpty) {
+      _chatMessages.add(
+        ChatMessage(
+          isUser: false,
+          isAudio: true,
+          timestamp: now.add(const Duration(microseconds: 1)),
+          englishText: languageCode == 'en' ? answer : '',
+          russianText: languageCode == 'ru' ? answer : '',
+          uzbekText: languageCode == 'uz' ? answer : '',
+        ),
+      );
+    }
     notifyListeners();
-    return aiMsg;
   }
 
   void clearChat() {

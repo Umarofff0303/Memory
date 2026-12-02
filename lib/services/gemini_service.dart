@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -58,23 +59,23 @@ class GeneratedTextPayload {
 /// HTTP client for Google Gemini REST API using `dio`.
 class GeminiService {
   GeminiService({Dio? dio})
-      : _dio = dio ??
-            Dio(
-              BaseOptions(
-                connectTimeout: const Duration(seconds: 20),
-                sendTimeout: const Duration(seconds: 20),
-                receiveTimeout: const Duration(seconds: 60),
-                headers: const {
-                  'Content-Type': 'application/json',
-                },
-              ),
-            );
+    : _dio =
+          dio ??
+          Dio(
+            BaseOptions(
+              connectTimeout: const Duration(seconds: 20),
+              sendTimeout: const Duration(seconds: 20),
+              receiveTimeout: const Duration(seconds: 60),
+              headers: const {'Content-Type': 'application/json'},
+            ),
+          );
 
   static const String defaultModel = 'gemini-3.8-flash';
   static const List<String> fallbackModels = [
     'gemini-3.8-flash',
-    'gemini-2.5-flash',
-    'gemini-2.0-flash',
+    'gemini-3.7-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash-lite',
     'gemini-flash-latest',
   ];
 
@@ -94,10 +95,7 @@ class GeminiService {
     final text = await _generateRawText(
       apiKey: apiKey,
       prompt: 'Reply with exactly: OK',
-      generationConfig: const {
-        'temperature': 0.0,
-        'maxOutputTokens': 1024,
-      },
+      generationConfig: const {'temperature': 0.0, 'maxOutputTokens': 1024},
     );
     return text.trim().isEmpty ? 'OK' : text.trim();
   }
@@ -116,7 +114,8 @@ class GeminiService {
     final srcName = LanguagePair.promptLanguageName(pair.sourceCode);
     final tgtName = LanguagePair.promptLanguageName(pair.targetCode);
 
-    final systemPrompt = '''
+    final systemPrompt =
+        '''
 You are a precise bilingual vocabulary extractor and translator.
 Target language pair:
 - word_source: $srcName (${pair.sourceCode})
@@ -208,17 +207,21 @@ Rules:
     final translationCode = studyLanguageCode == pair.sourceCode
         ? pair.targetCode
         : pair.sourceCode;
-    final translationLangName =
-        LanguagePair.promptLanguageName(translationCode);
+    final translationLangName = LanguagePair.promptLanguageName(
+      translationCode,
+    );
 
-    final vocabLines = selectedWords.map((w) {
-      final studyTerm = w.textForLanguage(studyLanguageCode);
-      final transTerm = w.textForLanguage(translationCode);
-      final note = w.extraNote.isNotEmpty ? ' (${w.extraNote})' : '';
-      return '- $studyTerm = $transTerm$note';
-    }).join('\n');
+    final vocabLines = selectedWords
+        .map((w) {
+          final studyTerm = w.textForLanguage(studyLanguageCode);
+          final transTerm = w.textForLanguage(translationCode);
+          final note = w.extraNote.isNotEmpty ? ' (${w.extraNote})' : '';
+          return '- $studyTerm = $transTerm$note';
+        })
+        .join('\n');
 
-    final systemPrompt = '''
+    final systemPrompt =
+        '''
 You are an expert language teacher writing natural reading practice texts.
 Write a ${textType.promptDescription} (${textType.label}) in $studyLangName.
 Requirements:
@@ -232,7 +235,8 @@ Requirements:
 Return strict JSON matching the schema.
 ''';
 
-    final userPrompt = '''
+    final userPrompt =
+        '''
 Target language for text: $studyLangName
 Translation language: $translationLangName
 Text type: ${textType.label}
@@ -324,9 +328,12 @@ $vocabLines
         return rank(a.status).compareTo(rank(b.status));
       });
 
-    final contextSlice = prioritized.take(50).map((w) {
-      return '- ${w.wordSource} ↔ ${w.wordTarget} [${w.sourceLang}-${w.targetLang}, ${w.status.dbValue}]';
-    }).join('\n');
+    final contextSlice = prioritized
+        .take(50)
+        .map((w) {
+          return '- ${w.wordSource} ↔ ${w.wordTarget} [${w.sourceLang}-${w.targetLang}, ${w.status.dbValue}]';
+        })
+        .join('\n');
 
     return '''
 You are a friendly, expert trilingual vocabulary tutor inside the Memory mobile language learning app.
@@ -352,13 +359,17 @@ ${contextSlice.isEmpty ? '(No saved words yet in this pair.)' : contextSlice}
     final contents = <Map<String, Object?>>[];
     for (final msg in recentHistory) {
       if (msg.isUser) {
+        final userText = msg.userText.trim();
+        if (userText.isEmpty) continue;
         contents.add({
           'role': 'user',
           'parts': [
-            {'text': msg.userText},
+            {'text': userText},
           ],
         });
       } else {
+        // Ensure multiturn history begins with a user turn.
+        if (contents.isEmpty) continue;
         contents.add({
           'role': 'model',
           'parts': [
@@ -377,6 +388,8 @@ ${contextSlice.isEmpty ? '(No saved words yet in this pair.)' : contextSlice}
     return contents;
   }
 
+  /// Keeps missing language fields empty so the UI never repeats another
+  /// language's text under a false label.
   TrilingualChatReply _parseTrilingualReply(Map<String, dynamic> jsonMap) {
     final english = (jsonMap['english'] ?? '').toString().trim();
     final russian = (jsonMap['russian'] ?? '').toString().trim();
@@ -396,12 +409,9 @@ ${contextSlice.isEmpty ? '(No saved words yet in this pair.)' : contextSlice}
     }
 
     return TrilingualChatReply(
-      english:
-          english.isNotEmpty ? english : (russian.isNotEmpty ? russian : uzbek),
-      russian:
-          russian.isNotEmpty ? russian : (english.isNotEmpty ? english : uzbek),
-      uzbek:
-          uzbek.isNotEmpty ? uzbek : (english.isNotEmpty ? english : russian),
+      english: english,
+      russian: russian,
+      uzbek: uzbek,
       referencedWords: refs,
     );
   }
@@ -464,87 +474,6 @@ ${contextSlice.isEmpty ? '(No saved words yet in this pair.)' : contextSlice}
     return _parseTrilingualReply(_decodeJsonObject(responseText));
   }
 
-  /// Sends a recorded voice message to Gemini Audio Chat, returning transcript + trilingual reply.
-  Future<AudioChatReply> sendAudioTutorMessage({
-    required String apiKey,
-    required List<ChatMessage> history,
-    required List<int> audioBytes,
-    required String mimeType,
-    required List<WordEntry> vocabularyContext,
-    required LanguagePair activePair,
-  }) async {
-    if (audioBytes.isEmpty) {
-      throw const ApiException(
-        'Ovoz yozib olinmadi. Qaytadan gapirib ko‘ring.',
-      );
-    }
-
-    final systemPrompt = _buildTutorSystemPrompt(
-      vocabularyContext: vocabularyContext,
-      activePair: activePair,
-    );
-    final contents = _buildHistoryContents(history);
-    contents.add({
-      'role': 'user',
-      'parts': [
-        {
-          'inlineData': {
-            'mimeType': mimeType,
-            'data': base64Encode(audioBytes),
-          },
-        },
-        {
-          'text':
-              'Listen to the user audio message carefully. Accurately transcribe what they said into `transcript` in the original spoken language(s), and answer naturally in `english`, `russian`, and `uzbek` as their Memory vocabulary tutor. Keep answers concise enough to be spoken aloud naturally (1–3 sentences per language).',
-        },
-      ],
-    });
-
-    final responseText = await _postGenerateContent(
-      apiKey: apiKey,
-      body: {
-        'systemInstruction': {
-          'parts': [
-            {'text': systemPrompt},
-          ],
-        },
-        'contents': contents,
-        'generationConfig': {
-          'temperature': 0.5,
-          'maxOutputTokens': 4096,
-          'responseMimeType': 'application/json',
-          'responseSchema': {
-            'type': 'OBJECT',
-            'properties': {
-              'transcript': {'type': 'STRING'},
-              'english': {'type': 'STRING'},
-              'russian': {'type': 'STRING'},
-              'uzbek': {'type': 'STRING'},
-              'referenced_words': {
-                'type': 'ARRAY',
-                'items': {'type': 'STRING'},
-              },
-            },
-            'required': [
-              'transcript',
-              'english',
-              'russian',
-              'uzbek',
-              'referenced_words',
-            ],
-          },
-        },
-      },
-    );
-
-    final jsonMap = _decodeJsonObject(responseText);
-    final transcript = (jsonMap['transcript'] ?? '').toString().trim();
-    return AudioChatReply(
-      transcript: transcript.isNotEmpty ? transcript : '🎤 Ovozli xabar',
-      reply: _parseTrilingualReply(jsonMap),
-    );
-  }
-
   Future<String> _generateRawText({
     required String apiKey,
     required String prompt,
@@ -574,7 +503,8 @@ ${contextSlice.isEmpty ? '(No saved words yet in this pair.)' : contextSlice}
 
   bool _isModelUnavailableError(DioException e) {
     final status = e.response?.statusCode;
-    final msg = (_extractServerErrorMessage(e.response?.data) ?? '').toLowerCase();
+    final msg = (_extractServerErrorMessage(e.response?.data) ?? '')
+        .toLowerCase();
     if (msg.contains('api key') ||
         msg.contains('api_key_invalid') ||
         status == 401 ||
@@ -607,39 +537,84 @@ ${contextSlice.isEmpty ? '(No saved words yet in this pair.)' : contextSlice}
     ];
 
     DioException? lastModelError;
-    for (final model in modelsToTry) {
-      try {
-        final response = await _dio.post<Map<String, dynamic>>(
-          endpointForModel(model),
-          data: body,
-          options: Options(
-            headers: {
-              'x-goog-api-key': cleanKey,
-              'Content-Type': 'application/json',
-            },
-          ),
-        );
+    for (var modelIndex = 0; modelIndex < modelsToTry.length; modelIndex++) {
+      final model = modelsToTry[modelIndex];
+      final attemptsForModel = modelIndex == 0 ? 2 : 1;
 
-        final data = response.data;
-        if (data == null) {
-          throw const ApiException('Gemini serveridan bo‘sh javob keldi.');
+      for (var attempt = 0; attempt < attemptsForModel; attempt++) {
+        try {
+          final response = await _dio.post<Map<String, dynamic>>(
+            endpointForModel(model),
+            data: body,
+            options: Options(
+              headers: {
+                'x-goog-api-key': cleanKey,
+                'Content-Type': 'application/json',
+              },
+            ),
+          );
+
+          final data = response.data;
+          if (data == null) {
+            throw const ApiException('Gemini serveridan bo‘sh javob keldi.');
+          }
+          _activeModel = model;
+          return extractTextFromResponse(data);
+        } on ApiException {
+          rethrow;
+        } on DioException catch (e) {
+          if (_isModelUnavailableError(e)) {
+            lastModelError = e;
+            break;
+          }
+          if (_isTransientServerError(e)) {
+            lastModelError = e;
+            if (attempt + 1 < attemptsForModel) {
+              await Future<void>.delayed(_retryDelay(e, attempt));
+              continue;
+            }
+            // 5xx overload can be model-specific; try the next supported model.
+            break;
+          }
+          if (_isTransientConnectionError(e) &&
+              attempt + 1 < attemptsForModel) {
+            await Future<void>.delayed(_retryDelay(e, attempt));
+            continue;
+          }
+          throw _mapDioException(e);
+        } catch (e) {
+          throw ApiException('Kutilmagan xatolik yuz berdi: $e');
         }
-        _activeModel = model;
-        return extractTextFromResponse(data);
-      } on ApiException {
-        rethrow;
-      } on DioException catch (e) {
-        if (_isModelUnavailableError(e)) {
-          lastModelError = e;
-          continue;
-        }
-        throw _mapDioException(e);
-      } catch (e) {
-        throw ApiException('Kutilmagan xatolik yuz berdi: $e');
       }
     }
 
-    throw _mapDioException(lastModelError!);
+    final lastError = lastModelError;
+    if (lastError == null) {
+      throw const ApiException('Gemini uchun ishlaydigan model topilmadi.');
+    }
+    throw _mapDioException(lastError);
+  }
+
+  bool _isTransientServerError(DioException e) {
+    final status = e.response?.statusCode;
+    return status != null && status >= 500 && status <= 599;
+  }
+
+  bool _isTransientConnectionError(DioException e) {
+    return e.type == DioExceptionType.connectionTimeout ||
+        e.type == DioExceptionType.sendTimeout ||
+        e.type == DioExceptionType.receiveTimeout ||
+        e.type == DioExceptionType.transformTimeout ||
+        e.type == DioExceptionType.connectionError;
+  }
+
+  Duration _retryDelay(DioException e, int attempt) {
+    final retryAfter = e.response?.headers.value('retry-after');
+    final seconds = int.tryParse(retryAfter ?? '');
+    if (seconds != null) {
+      return Duration(seconds: seconds.clamp(1, 4).toInt());
+    }
+    return Duration(milliseconds: attempt == 0 ? 900 : 1800);
   }
 
   /// Extracts generated text parts from a Gemini `generateContent` JSON payload.
@@ -743,7 +718,8 @@ ${contextSlice.isEmpty ? '(No saved words yet in this pair.)' : contextSlice}
         final status = e.response?.statusCode;
         final serverMsg = _extractServerErrorMessage(e.response?.data);
         if (status == 400 || status == 401 || status == 403) {
-          final isKeyIssue = serverMsg == null ||
+          final isKeyIssue =
+              serverMsg == null ||
               serverMsg.toLowerCase().contains('api key') ||
               serverMsg.toLowerCase().contains('permission') ||
               status == 401 ||

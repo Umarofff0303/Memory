@@ -23,13 +23,23 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _tabIndex = 0;
+  bool _settingsOpen = false;
+  int? _gamesDeckId;
+  int _gamesSelectionRequest = 0;
 
   void _openSettings() {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => SettingsScreen(controller: widget.controller),
-      ),
-    );
+    if (_tabIndex == 3) setState(() => _settingsOpen = true);
+    Navigator.of(context)
+        .push(
+          MaterialPageRoute(
+            builder: (_) => SettingsScreen(controller: widget.controller),
+          ),
+        )
+        .whenComplete(() {
+          if (mounted && _settingsOpen) {
+            setState(() => _settingsOpen = false);
+          }
+        });
   }
 
   void _onDestinationSelected(int index) {
@@ -37,6 +47,14 @@ class _HomeShellState extends State<HomeShell> {
     if (index == 2) {
       widget.controller.cleanupExpiredTexts();
     }
+  }
+
+  void _openGamesForDeck(int deckId) {
+    setState(() {
+      _gamesDeckId = deckId;
+      _gamesSelectionRequest++;
+      _tabIndex = 1;
+    });
   }
 
   @override
@@ -102,15 +120,20 @@ class _HomeShellState extends State<HomeShell> {
                         color: AppTheme.tertiaryContainer,
                         borderRadius: BorderRadius.circular(20),
                       ),
-                      child: const Icon(Icons.error_outline_rounded,
-                          size: 32, color: AppTheme.tertiary),
+                      child: const Icon(
+                        Icons.error_outline_rounded,
+                        size: 32,
+                        color: AppTheme.tertiary,
+                      ),
                     ),
                     const SizedBox(height: 16),
                     Text(
                       ctrl.initError!,
                       textAlign: TextAlign.center,
                       style: const TextStyle(
-                          fontSize: 15, color: AppTheme.onSurface),
+                        fontSize: 15,
+                        color: AppTheme.onSurface,
+                      ),
                     ),
                     const SizedBox(height: 20),
                     FilledButton.icon(
@@ -140,27 +163,30 @@ class _HomeShellState extends State<HomeShell> {
               children: [
                 const MemoryLogo(size: 36),
                 const SizedBox(width: 10),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Memory',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w800,
-                        fontSize: 17.5,
-                        letterSpacing: -0.3,
-                        color: AppTheme.onSurface,
+                Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Memory',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 17.5,
+                          letterSpacing: -0.3,
+                          color: AppTheme.onSurface,
+                        ),
                       ),
-                    ),
-                    Text(
-                      '$totalCount so\'z • $masterCount yodlandi',
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: AppTheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w500,
+                      Text(
+                        '$totalCount so\'z • $masterCount yodlandi',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppTheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -197,15 +223,18 @@ class _HomeShellState extends State<HomeShell> {
               VocabTab(
                 controller: ctrl,
                 onOpenSettings: _openSettings,
+                onOpenGames: _openGamesForDeck,
               ),
-              GamesTab(controller: ctrl),
-              TextsTab(
+              GamesTab(
                 controller: ctrl,
-                onOpenSettings: _openSettings,
+                initialDeckId: _gamesDeckId,
+                selectionRequest: _gamesSelectionRequest,
               ),
+              TextsTab(controller: ctrl, onOpenSettings: _openSettings),
               ChatTab(
                 controller: ctrl,
                 onOpenSettings: _openSettings,
+                isActive: _tabIndex == 3 && !_settingsOpen,
               ),
             ],
           ),
@@ -222,17 +251,17 @@ class _HomeShellState extends State<HomeShell> {
               NavigationDestination(
                 icon: Icon(Icons.extension_outlined),
                 selectedIcon: Icon(Icons.extension_rounded),
-                label: 'O\'yin',
+                label: 'O\'yinlar',
               ),
               NavigationDestination(
                 icon: Icon(Icons.auto_stories_outlined),
                 selectedIcon: Icon(Icons.auto_stories_rounded),
-                label: 'Matn',
+                label: 'Matnlar',
               ),
               NavigationDestination(
                 icon: Icon(Icons.smart_toy_outlined),
                 selectedIcon: Icon(Icons.smart_toy_rounded),
-                label: 'AI Chat',
+                label: 'Suhbat',
               ),
             ],
           ),

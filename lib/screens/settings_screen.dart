@@ -197,8 +197,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Icon(Icons.check_circle_rounded,
-                          color: AppTheme.secondary, size: 20),
+                      const Icon(
+                        Icons.check_circle_rounded,
+                        color: AppTheme.secondary,
+                        size: 20,
+                      ),
                       const SizedBox(width: 10),
                       const Expanded(
                         child: Text(
@@ -246,18 +249,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               vertical: 4,
                             ),
                             decoration: BoxDecoration(
-                              color: (ctrl.hasApiKey
-                                      ? AppTheme.masteredWordColor
-                                      : AppTheme.hardWordColor)
-                                  .withValues(alpha: 0.12),
+                              color:
+                                  (ctrl.hasApiKey
+                                          ? AppTheme.masteredWordColor
+                                          : AppTheme.hardWordColor)
+                                      .withValues(alpha: 0.12),
                               borderRadius: BorderRadius.circular(20),
                             ),
                             child: Text(
                               ctrl.hasCustomApiKey
                                   ? 'Saqlangan'
                                   : (ctrl.hasBuiltInApiKey
-                                      ? 'Standart AI faol'
-                                      : 'Kiritilmagan'),
+                                        ? 'Standart AI faol'
+                                        : 'Kiritilmagan'),
                               style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w600,
@@ -271,7 +275,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       const SizedBox(height: 8),
                       const Text(
-                        'Kalit Android qurilmasidagi xavfsiz xotirada (flutter_secure_storage) saqlanadi va Gemini 3.8 Flash so‘rovlari (AI Chat, Audio Chat, Matn yaratish, So‘z import) uchun ishlatiladi.',
+                        'Kalit Android qurilmasidagi xavfsiz xotirada (flutter_secure_storage) saqlanadi va AI suhbat, ovozli suhbat, matn yaratish hamda so‘z importi uchun ishlatiladi.',
                         style: TextStyle(
                           fontSize: 13,
                           color: Color(0xFF475569),
@@ -308,7 +312,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         runSpacing: 8,
                         children: [
                           FilledButton.icon(
-                            onPressed: _isSaving || _isTesting ? null : _saveKey,
+                            onPressed: _isSaving || _isTesting
+                                ? null
+                                : _saveKey,
                             icon: _isSaving
                                 ? const SizedBox(
                                     width: 16,
@@ -322,7 +328,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             label: const Text('Saqlash'),
                           ),
                           OutlinedButton.icon(
-                            onPressed: _isSaving || _isTesting ? null : _testKey,
+                            onPressed: _isSaving || _isTesting
+                                ? null
+                                : _testKey,
                             icon: _isTesting
                                 ? const SizedBox(
                                     width: 16,
@@ -331,14 +339,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                       strokeWidth: 2,
                                     ),
                                   )
-                                : const Icon(Icons.wifi_tethering_rounded,
-                                    size: 18),
+                                : const Icon(
+                                    Icons.wifi_tethering_rounded,
+                                    size: 18,
+                                  ),
                             label: const Text('Kalitni tekshirish'),
                           ),
                           if (ctrl.hasCustomApiKey)
                             TextButton.icon(
-                              onPressed:
-                                  _isSaving || _isTesting ? null : _deleteKey,
+                              onPressed: _isSaving || _isTesting
+                                  ? null
+                                  : _deleteKey,
                               icon: Icon(
                                 Icons.delete_outline_rounded,
                                 size: 18,
@@ -357,16 +368,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           width: double.infinity,
                           padding: const EdgeInsets.all(12),
                           decoration: BoxDecoration(
-                            color: (_statusIsSuccess
-                                    ? AppTheme.masteredWordColor
-                                    : Colors.red.shade600)
-                                .withValues(alpha: 0.1),
+                            color:
+                                (_statusIsSuccess
+                                        ? AppTheme.masteredWordColor
+                                        : Colors.red.shade600)
+                                    .withValues(alpha: 0.1),
                             borderRadius: BorderRadius.circular(10),
                             border: Border.all(
-                              color: (_statusIsSuccess
-                                      ? AppTheme.masteredWordColor
-                                      : Colors.red.shade600)
-                                  .withValues(alpha: 0.35),
+                              color:
+                                  (_statusIsSuccess
+                                          ? AppTheme.masteredWordColor
+                                          : Colors.red.shade600)
+                                      .withValues(alpha: 0.35),
                             ),
                           ),
                           child: Text(
@@ -396,11 +409,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         children: [
                           Icon(Icons.storage_rounded, color: AppTheme.primary),
                           SizedBox(width: 10),
-                          Text(
-                            'Mahalliy xotira (SQLite)',
-                            style: TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w700,
+                          Expanded(
+                            child: Text(
+                              'Mahalliy xotira (SQLite)',
+                              style: TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ),
                         ],
@@ -423,9 +438,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       const SizedBox(height: 12),
                       OutlinedButton.icon(
                         onPressed: _runManualCleanup,
-                        icon: const Icon(Icons.cleaning_services_rounded,
-                            size: 18),
-                        label: const Text('Muddati o‘tgan matnlarni tekshirish'),
+                        icon: const Icon(
+                          Icons.cleaning_services_rounded,
+                          size: 18,
+                        ),
+                        label: const Text(
+                          'Muddati o‘tgan matnlarni tekshirish',
+                        ),
                       ),
                     ],
                   ),

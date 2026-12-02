@@ -13,10 +13,14 @@ class SecureKeyService {
   final FlutterSecureStorage _storage;
 
   Future<String?> getApiKey() async {
-    final value = await _storage.read(key: _geminiApiKeyName);
-    final trimmed = value?.trim();
-    if (trimmed == null || trimmed.isEmpty) return null;
-    return trimmed;
+    try {
+      final value = await _storage.read(key: _geminiApiKeyName);
+      final trimmed = value?.trim();
+      if (trimmed == null || trimmed.isEmpty) return null;
+      return trimmed;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> saveApiKey(String apiKey) async {

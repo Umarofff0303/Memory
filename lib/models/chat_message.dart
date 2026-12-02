@@ -35,14 +35,3 @@ class TrilingualChatReply {
   final String uzbek;
   final List<String> referencedWords;
 }
-
-/// Result returned when the user sends a voice recording to Gemini Audio Chat.
-class AudioChatReply {
-  const AudioChatReply({
-    required this.transcript,
-    required this.reply,
-  });
-
-  final String transcript;
-  final TrilingualChatReply reply;
-}

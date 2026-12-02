@@ -1,15 +1,13 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 
 import '../models/chat_message.dart';
 import '../models/word_entry.dart';
 import '../services/gemini_service.dart';
+import '../services/gemini_live_service.dart';
 import '../services/speech_service.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
@@ -22,47 +20,77 @@ class ChatTab extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onOpenSettings,
+    required this.isActive,
   });
 
   final AppController controller;
   final VoidCallback onOpenSettings;
+  final bool isActive;
 
   @override
   State<ChatTab> createState() => _ChatTabState();
 }
 
-class _ChatTabState extends State<ChatTab> {
+class _ChatTabState extends State<ChatTab> with WidgetsBindingObserver {
   final TextEditingController _inputCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
 
   _TutorMode _mode = _TutorMode.text;
   bool _onlyHardAndNew = true;
   bool _sending = false;
+  bool _startingLive = false;
   String? _error;
 
-  // Audio recording state (recorder created lazily so widget tests stay clean)
+  // Live microphone stream state. Audio is sent as PCM frames, never as a file.
   AudioRecorder? _recorder;
-  StreamSubscription<Amplitude>? _ampSub;
+  StreamSubscription<Uint8List>? _audioSub;
   Timer? _recordTimer;
-  bool _isRecording = false;
+  GeminiLiveService? _liveService;
+  Future<void>? _stopFuture;
+  bool _isLive = false;
+  int _liveStartId = 0;
   int _recordSeconds = 0;
-  double _voiceLevel = 0.0; // normalized 0..1
   late String _voiceReplyLang; // 'ru' | 'en' | 'uz'
+  String _liveUserTranscript = '';
+  String _liveAssistantTranscript = '';
 
   @override
   void initState() {
     super.initState();
-    _voiceReplyLang = widget.controller.selectedPair.sourceCode;
+    WidgetsBinding.instance.addObserver(this);
+    _voiceReplyLang = widget.controller.selectedPair.targetCode;
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isActive && !widget.isActive) {
+      unawaited(_stopLiveConversation());
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      unawaited(_stopLiveConversation());
+    }
   }
 
   @override
   void dispose() {
-    _recordTimer?.cancel();
-    _ampSub?.cancel();
-    _disposeRecorder();
+    WidgetsBinding.instance.removeObserver(this);
+    unawaited(_shutdownVoiceSession());
     _inputCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _shutdownVoiceSession() async {
+    _liveStartId++;
+    await _stopLiveConversation();
+    await _disposeRecorder();
   }
 
   Future<void> _disposeRecorder() async {
@@ -102,22 +130,89 @@ class _ChatTabState extends State<ChatTab> {
     });
   }
 
-  String _textForLang(ChatMessage msg, String langCode) {
-    switch (langCode) {
-      case 'ru':
-        return msg.russianText;
-      case 'en':
-        return msg.englishText;
-      case 'uz':
-        return msg.uzbekText;
-      default:
-        return msg.russianText;
+  String _appendTranscript(String current, String chunk) {
+    if (chunk.isEmpty) return current;
+    if (current.isEmpty) return chunk.trimLeft();
+    final trimmedChunk = chunk.trim();
+    if (trimmedChunk.isEmpty) {
+      return current.endsWith(' ') ? current : '$current ';
     }
+    final trimmedCurrent = current.trim();
+    if (trimmedCurrent.isEmpty) return chunk.trimLeft();
+    if (trimmedChunk.startsWith(trimmedCurrent)) return chunk.trimLeft();
+    if (trimmedCurrent.endsWith(trimmedChunk)) return current;
+
+    final startsWithPunct = RegExp(r'^[,.;:!?%)\]}]').hasMatch(trimmedChunk);
+    if (startsWithPunct) {
+      return '${current.trimRight()}${chunk.trimLeft()}';
+    }
+    final needsSpace =
+        RegExp(r'\s$').hasMatch(current) ||
+        RegExp(r'^\s').hasMatch(chunk) ||
+        RegExp(r'[.!?]$').hasMatch(trimmedCurrent);
+    if (needsSpace) {
+      return '${current.trimRight()} ${chunk.trimLeft()}';
+    }
+    return '$current${chunk.trimLeft()}';
+  }
+
+  void _onLiveInputTranscript(String text) {
+    if (!mounted) return;
+    setState(() {
+      _liveUserTranscript = _appendTranscript(_liveUserTranscript, text);
+    });
+    _scrollToBottom();
+  }
+
+  void _onLiveOutputTranscript(String text) {
+    if (!mounted) return;
+    setState(() {
+      _liveAssistantTranscript = _appendTranscript(
+        _liveAssistantTranscript,
+        text,
+      );
+    });
+    _scrollToBottom();
+  }
+
+  void _onLiveTurnComplete() {
+    _persistLiveDrafts();
+    if (!mounted) return;
+    setState(() {
+      _liveUserTranscript = '';
+      _liveAssistantTranscript = '';
+    });
+    _scrollToBottom();
+  }
+
+  void _persistLiveDrafts() {
+    final userText = _liveUserTranscript.trim();
+    final answer = _liveAssistantTranscript.trim();
+    if (userText.isEmpty && answer.isEmpty) return;
+    widget.controller.addLiveVoiceTurn(
+      transcript: userText,
+      reply: answer,
+      languageCode: _voiceReplyLang,
+    );
+  }
+
+  void _onLiveError(Object error) {
+    if (!mounted) return;
+    setState(() => _error = 'Jonli audio xatosi: $error');
+    unawaited(_stopLiveConversation());
+  }
+
+  void _switchMode(_TutorMode mode) {
+    if (_mode == mode) return;
+    if (_isLive || _startingLive || _liveService != null) {
+      unawaited(_stopLiveConversation());
+    }
+    setState(() => _mode = mode);
   }
 
   Future<void> _send([String? presetText]) async {
     final text = (presetText ?? _inputCtrl.text).trim();
-    if (text.isEmpty || _sending || _isRecording) return;
+    if (text.isEmpty || _sending || _isLive) return;
 
     if (presetText == null) {
       _inputCtrl.clear();
@@ -145,168 +240,168 @@ class _ChatTabState extends State<ChatTab> {
     }
   }
 
-  Future<void> _startRecording() async {
-    if (_sending || _isRecording) return;
-    setState(() => _error = null);
-    await SpeechService.instance.stop();
+  String _liveSystemInstruction() {
+    final pair = widget.controller.selectedPair;
+    final languageName = switch (_voiceReplyLang) {
+      'ru' => 'Russian',
+      'en' => 'English',
+      _ => 'Uzbek',
+    };
+    final words = _contextWords()
+        .take(30)
+        .map((word) {
+          final aligned = word.alignedForPair(pair);
+          return '${aligned.prompt} — ${aligned.answer}';
+        })
+        .join('; ');
+    return '''
+You are Memory, a friendly and patient language tutor.
+Have a natural, short spoken conversation. Understand the user in Uzbek, Russian, or English.
+Speak your answers only in $languageName. Keep each spoken answer concise and clear. Ask one simple follow-up question when useful.
+Help the user practice these vocabulary pairs when it fits naturally: $words
+Do not read the language names, instructions, or vocabulary list aloud.
+''';
+  }
+
+  Future<void> _startLiveConversation() async {
+    if (_sending || _startingLive || _isLive || _stopFuture != null) return;
+    final startId = ++_liveStartId;
+    setState(() {
+      _error = null;
+      _startingLive = true;
+    });
 
     try {
+      await SpeechService.instance.stop();
+      if (!mounted || startId != _liveStartId) return;
+      if (!widget.controller.hasApiKey) {
+        throw const ApiException(
+          'Gemini API kalitini Sozlamalardan kiriting.',
+          isAuthError: true,
+        );
+      }
       final rec = _ensureRecorder();
       final permitted = await rec.hasPermission();
+      if (!mounted || startId != _liveStartId) return;
       if (!permitted) {
-        if (mounted) {
-          setState(() {
-            _error =
-                'Audio chat uchun mikrofon ruxsati berilmadi. Sozlamalardan ruxsat bering.';
-          });
-        }
+        throw const ApiException(
+          'Mikrofon ruxsati berilmadi. Android sozlamalaridan ruxsat bering.',
+        );
+      }
+
+      setState(() => _sending = true);
+      final live = GeminiLiveService(
+        apiKey: widget.controller.apiKey ?? '',
+        systemInstruction: _liveSystemInstruction(),
+        onInputTranscript: _onLiveInputTranscript,
+        onOutputTranscript: _onLiveOutputTranscript,
+        onTurnComplete: _onLiveTurnComplete,
+        onError: _onLiveError,
+      );
+      _liveService = live;
+      await live.start();
+      if (!mounted || startId != _liveStartId) {
+        await live.stop();
+        if (identical(_liveService, live)) _liveService = null;
         return;
       }
 
-      final tempDir = await getTemporaryDirectory();
-      final filePath = p.join(
-        tempDir.path,
-        'memory_voice_${DateTime.now().millisecondsSinceEpoch}.m4a',
-      );
-
-      await rec.start(
+      final audioStream = await rec.startStream(
         const RecordConfig(
-          encoder: AudioEncoder.aacLc,
-          bitRate: 64000,
+          encoder: AudioEncoder.pcm16bits,
           sampleRate: 16000,
           numChannels: 1,
           autoGain: true,
           echoCancel: true,
           noiseSuppress: true,
         ),
-        path: filePath,
       );
+      if (!mounted || startId != _liveStartId) {
+        try {
+          await rec.stop();
+        } catch (_) {}
+        await live.stop();
+        if (identical(_liveService, live)) _liveService = null;
+        return;
+      }
+
+      await _audioSub?.cancel();
+      _audioSub = audioStream.listen(
+        live.sendAudio,
+        onError: (Object error) => _onLiveError(error),
+      );
+      setState(() {
+        _isLive = true;
+        _startingLive = false;
+        _sending = false;
+        _recordSeconds = 0;
+      });
 
       _recordTimer?.cancel();
-      _ampSub?.cancel();
-      setState(() {
-        _isRecording = true;
-        _recordSeconds = 0;
-        _voiceLevel = 0.2;
-      });
-
       _recordTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (!mounted || !_isRecording) return;
+        if (!mounted || !_isLive) return;
         setState(() => _recordSeconds++);
-        if (_recordSeconds >= 60) {
-          _stopAndSendRecording();
-        }
       });
-
-      _ampSub = rec
-          .onAmplitudeChanged(const Duration(milliseconds: 120))
-          .listen((amp) {
-        if (!mounted || !_isRecording) return;
-        // Map dBFS (-50..0) into smooth 0.0..1.0 ring amplitude
-        final normalized = ((amp.current + 50.0) / 50.0).clamp(0.0, 1.0);
-        setState(() => _voiceLevel = normalized);
-      });
-    } on MissingPluginException {
-      if (mounted) {
-        setState(() {
-          _error = 'Mikrofon ushbu muhitda qo‘llab-quvvatlanmaydi.';
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _error = 'Mikrofonni ishga tushirishda xatolik: $e');
-      }
-    }
-  }
-
-  Future<void> _cancelRecording() async {
-    _recordTimer?.cancel();
-    _ampSub?.cancel();
-    setState(() {
-      _isRecording = false;
-      _recordSeconds = 0;
-      _voiceLevel = 0;
-    });
-    try {
-      await _recorder?.cancel();
-    } catch (_) {}
-  }
-
-  Future<void> _stopAndSendRecording() async {
-    if (!_isRecording) return;
-    _recordTimer?.cancel();
-    _ampSub?.cancel();
-
-    String? recordedPath;
-    try {
-      recordedPath = await _recorder?.stop();
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _isRecording = false;
-          _error = 'Ovozni saqlashda xatolik: $e';
-        });
-      }
-      return;
-    }
-
-    if (!mounted) return;
-    setState(() {
-      _isRecording = false;
-      _recordSeconds = 0;
-      _voiceLevel = 0;
-    });
-
-    if (recordedPath == null || recordedPath.isEmpty) {
-      setState(() => _error = 'Ovoz yozib olinmadi.');
-      return;
-    }
-
-    final file = File(recordedPath);
-    if (!await file.exists()) {
-      setState(() => _error = 'Ovoz fayli topilmadi.');
-      return;
-    }
-    final bytes = await file.readAsBytes();
-    try {
-      await file.delete();
-    } catch (_) {}
-
-    if (bytes.length < 400) {
-      if (mounted) {
-        setState(() => _error = 'Ovoz juda qisqa. Biroz uzoqroq gapiring.');
-      }
-      return;
-    }
-
-    setState(() {
-      _sending = true;
-      _error = null;
-    });
-
-    try {
-      final aiMsg = await widget.controller.sendAudioChatMessage(
-        audioBytes: bytes,
-        mimeType: 'audio/mp4',
-        vocabularyContext: _contextWords(),
-      );
-      if (!mounted) return;
       _scrollToBottom();
-      // Auto-speak AI reply in active voice mode language
-      final spoken = _textForLang(aiMsg, _voiceReplyLang);
-      await SpeechService.instance.speak(
-        spoken,
-        languageCode: _voiceReplyLang,
-        utteranceId: 'ai_voice_${aiMsg.timestamp.millisecondsSinceEpoch}',
-      );
     } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _error = e.message);
+      if (mounted && startId == _liveStartId) {
+        setState(() => _error = e.message);
+      }
+      await _stopLiveConversation();
+    } on MissingPluginException {
+      if (mounted && startId == _liveStartId) {
+        setState(
+          () => _error = 'Mikrofon ushbu muhitda qo‘llab-quvvatlanmaydi.',
+        );
+      }
+      await _stopLiveConversation();
     } catch (e) {
-      if (!mounted) return;
-      setState(() => _error = 'Audio yuborishda xatolik: $e');
+      if (mounted && startId == _liveStartId) {
+        setState(() => _error = 'Jonli suhbatni ochishda xatolik: $e');
+      }
+      await _stopLiveConversation();
     } finally {
-      if (mounted) setState(() => _sending = false);
+      if (mounted && startId == _liveStartId) {
+        setState(() {
+          _sending = false;
+          _startingLive = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _stopLiveConversation() {
+    return _stopFuture ??= _performLiveStop().whenComplete(() {
+      _stopFuture = null;
+    });
+  }
+
+  Future<void> _performLiveStop() async {
+    _liveStartId++;
+    _recordTimer?.cancel();
+    try {
+      await _recorder?.stop();
+    } catch (_) {}
+    final audioSub = _audioSub;
+    _audioSub = null;
+    try {
+      await audioSub?.cancel();
+    } catch (_) {}
+    _persistLiveDrafts();
+    final live = _liveService;
+    _liveService = null;
+    try {
+      await live?.stop();
+    } catch (_) {}
+    if (mounted) {
+      setState(() {
+        _isLive = false;
+        _startingLive = false;
+        _sending = false;
+        _recordSeconds = 0;
+        _liveUserTranscript = '';
+        _liveAssistantTranscript = '';
+      });
     }
   }
 
@@ -318,13 +413,18 @@ class _ChatTabState extends State<ChatTab> {
 
     return Column(
       children: [
-        // Top header strip with Matn | Audio toggle
+        // Top header strip with Matn | Ovoz toggle
         Container(
+          width: double.infinity,
           color: AppTheme.surfaceContainerLowest,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: Row(
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
             children: [
-              // Matn / Audio segmented toggle (from Stitch Tutor design)
+              // Matn / Ovoz segmented toggle.
               Container(
                 padding: const EdgeInsets.all(2),
                 decoration: BoxDecoration(
@@ -339,58 +439,75 @@ class _ChatTabState extends State<ChatTab> {
                       icon: Icons.chat_bubble_outline_rounded,
                       label: 'Matn',
                       selected: _mode == _TutorMode.text,
-                      onTap: () => setState(() => _mode = _TutorMode.text),
+                      onTap: () => _switchMode(_TutorMode.text),
                     ),
                     _ModePill(
                       icon: Icons.graphic_eq_rounded,
-                      label: 'Audio',
+                      label: 'Ovoz',
                       selected: _mode == _TutorMode.audio,
-                      onTap: () => setState(() => _mode = _TutorMode.audio),
+                      onTap: () => _switchMode(_TutorMode.audio),
                     ),
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '${contextPool.length} so‘z',
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: AppTheme.onSurfaceVariant,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '${contextPool.length} so‘z',
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: AppTheme.onSurfaceVariant,
+                    ),
                   ),
-                ),
-              ),
-              FilterChip(
-                label: Text(
-                  'Qiyin/yangi',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: _onlyHardAndNew
-                        ? AppTheme.onPrimarySoft
-                        : AppTheme.onSurface,
+                  const SizedBox(width: 8),
+                  FilterChip(
+                    label: Text(
+                      'Qiyin/yangi',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: _onlyHardAndNew
+                            ? AppTheme.onPrimarySoft
+                            : AppTheme.onSurface,
+                      ),
+                    ),
+                    selected: _onlyHardAndNew,
+                    selectedColor: AppTheme.primarySoft,
+                    backgroundColor: AppTheme.surfaceContainerLow,
+                    checkmarkColor: AppTheme.primary,
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    onSelected: (v) => setState(() => _onlyHardAndNew = v),
                   ),
-                ),
-                selected: _onlyHardAndNew,
-                selectedColor: AppTheme.primarySoft,
-                backgroundColor: AppTheme.surfaceContainerLow,
-                checkmarkColor: AppTheme.primary,
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                onSelected: (v) => setState(() => _onlyHardAndNew = v),
+                  if (messages.isNotEmpty)
+                    IconButton(
+                      tooltip: 'Suhbatni tozalash',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.delete_sweep_outlined, size: 19),
+                      onPressed: _sending && _mode == _TutorMode.text
+                          ? null
+                          : () async {
+                              // Stop first: stopping can persist an unfinished voice
+                              // turn, which must not reappear after the user clears chat.
+                              if (_isLive ||
+                                  _startingLive ||
+                                  _liveService != null) {
+                                await _stopLiveConversation();
+                              }
+                              await SpeechService.instance.stop();
+                              if (!mounted) return;
+                              ctrl.clearChat();
+                              setState(() {
+                                _liveUserTranscript = '';
+                                _liveAssistantTranscript = '';
+                              });
+                            },
+                    ),
+                ],
               ),
-              if (messages.isNotEmpty)
-                IconButton(
-                  tooltip: 'Suhbatni tozalash',
-                  visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.delete_sweep_outlined, size: 19),
-                  onPressed: () {
-                    SpeechService.instance.stop();
-                    ctrl.clearChat();
-                  },
-                ),
             ],
           ),
         ),
@@ -401,12 +518,15 @@ class _ChatTabState extends State<ChatTab> {
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: Row(
               children: [
-                const Icon(Icons.key_off_rounded,
-                    size: 18, color: AppTheme.hardWordColor),
+                const Icon(
+                  Icons.key_off_rounded,
+                  size: 18,
+                  color: AppTheme.hardWordColor,
+                ),
                 const SizedBox(width: 8),
                 const Expanded(
                   child: Text(
-                    'AI Chat uchun Gemini API kalitini kiriting.',
+                    'AI suhbat uchun Gemini API kalitini kiriting.',
                     style: TextStyle(fontSize: 12.5),
                   ),
                 ),
@@ -427,16 +547,55 @@ class _ChatTabState extends State<ChatTab> {
   }
 
   Widget _buildAudioChatView(List<ChatMessage> messages) {
-    final lastUser = messages.lastWhere(
-      (m) => m.isUser,
-      orElse: () => ChatMessage(isUser: true, timestamp: DateTime.now()),
-    );
-    final lastAi = messages.lastWhere(
-      (m) => !m.isUser,
-      orElse: () => ChatMessage(isUser: false, timestamp: DateTime.now()),
-    );
-    final hasConversation =
-        lastUser.userText.isNotEmpty || lastAi.uzbekText.isNotEmpty;
+    final voiceMessages = messages.where((message) => message.isAudio).toList();
+    final transcriptWidgets = <Widget>[];
+    for (final message in voiceMessages) {
+      if (transcriptWidgets.isNotEmpty) {
+        transcriptWidgets.add(const SizedBox(height: 10));
+      }
+      if (message.isUser && message.userText.isNotEmpty) {
+        transcriptWidgets.add(
+          _LiveTranscriptCard(
+            icon: Icons.mic_rounded,
+            label: 'Siz',
+            text: message.userText,
+            color: AppTheme.surfaceContainerLow,
+          ),
+        );
+      } else if (!message.isUser &&
+          (message.englishText.isNotEmpty ||
+              message.russianText.isNotEmpty ||
+              message.uzbekText.isNotEmpty)) {
+        transcriptWidgets.add(_TrilingualAiBubble(message: message));
+      }
+    }
+    if (_liveUserTranscript.isNotEmpty) {
+      if (transcriptWidgets.isNotEmpty) {
+        transcriptWidgets.add(const SizedBox(height: 10));
+      }
+      transcriptWidgets.add(
+        _LiveTranscriptCard(
+          icon: Icons.mic_rounded,
+          label: 'Siz',
+          text: _liveUserTranscript,
+          color: AppTheme.surfaceContainerLow,
+        ),
+      );
+    }
+    if (_liveAssistantTranscript.isNotEmpty) {
+      if (transcriptWidgets.isNotEmpty) {
+        transcriptWidgets.add(const SizedBox(height: 10));
+      }
+      transcriptWidgets.add(
+        _LiveTranscriptCard(
+          icon: Icons.graphic_eq_rounded,
+          label: 'AI • ${_voiceReplyLang.toUpperCase()}',
+          text: _liveAssistantTranscript,
+          color: const Color(0xFFEFF6FF),
+        ),
+      );
+    }
+    final hasConversation = transcriptWidgets.isNotEmpty;
 
     final mm = (_recordSeconds ~/ 60).toString().padLeft(2, '0');
     final ss = (_recordSeconds % 60).toString().padLeft(2, '0');
@@ -446,72 +605,46 @@ class _ChatTabState extends State<ChatTab> {
         // Audio reply language selector bar
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
+          child: Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 6,
+            runSpacing: 4,
             children: [
-              const Text(
-                'AI ovoz tili:',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: AppTheme.onSurfaceVariant,
+              const Padding(
+                padding: EdgeInsets.only(right: 2),
+                child: Text(
+                  'AI ovoz tili:',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppTheme.onSurfaceVariant,
+                  ),
                 ),
               ),
-              const SizedBox(width: 8),
               for (final entry in const [
                 ('ru', 'RU'),
                 ('en', 'EN'),
                 ('uz', 'UZ'),
-              ]) ...[
+              ])
                 ChoiceChip(
                   label: Text(entry.$2, style: const TextStyle(fontSize: 11.5)),
                   selected: _voiceReplyLang == entry.$1,
                   visualDensity: VisualDensity.compact,
-                  onSelected: (_) => setState(() => _voiceReplyLang = entry.$1),
+                  onSelected: _isLive || _sending
+                      ? null
+                      : (_) => setState(() => _voiceReplyLang = entry.$1),
                 ),
-                const SizedBox(width: 6),
-              ],
             ],
           ),
         ),
-        // Live transcript & AI trilingual response card
+        // Live transcript and native Gemini voice response
         Expanded(
           child: hasConversation
               ? ListView(
+                  controller: _scrollCtrl,
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                  children: [
-                    if (lastUser.userText.isNotEmpty)
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: AppTheme.surfaceContainerLow,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: AppTheme.outlineVariant),
-                        ),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Icon(Icons.mic_rounded,
-                                size: 17, color: AppTheme.primary),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Siz: ${lastUser.userText}',
-                                style: const TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppTheme.onSurface,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    if (lastAi.uzbekText.isNotEmpty) ...[
-                      const SizedBox(height: 10),
-                      _TrilingualAiBubble(message: lastAi),
-                    ],
-                  ],
+                  children: transcriptWidgets,
                 )
               : Center(
                   child: SingleChildScrollView(
@@ -526,7 +659,7 @@ class _ChatTabState extends State<ChatTab> {
                         ),
                         const SizedBox(height: 8),
                         const Text(
-                          'Jonli Audio Chat',
+                          'Jonli ovozli suhbat',
                           style: TextStyle(
                             fontSize: 17.5,
                             fontWeight: FontWeight.w800,
@@ -534,7 +667,7 @@ class _ChatTabState extends State<ChatTab> {
                         ),
                         const SizedBox(height: 6),
                         const Text(
-                          'Mikrofon tugmasini bosib o‘zbek, rus yoki ingliz tilida gapiring. Memory sizni eshitadi, matnga o‘giradi va ovoz chiqarib uch tilda javob beradi.',
+                          'Gapiring — Memory tanlangan tilda ovozli javob beradi. Ovoz yozuvi qurilmada saqlanmaydi.',
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: 13,
@@ -558,22 +691,7 @@ class _ChatTabState extends State<ChatTab> {
               style: TextStyle(color: Colors.red.shade700, fontSize: 12.5),
             ),
           ),
-        // Speaking status stop button if TTS is actively playing
-        ValueListenableBuilder<String?>(
-          valueListenable: SpeechService.instance.activeUtteranceId,
-          builder: (context, activeId, _) {
-            if (activeId == null) return const SizedBox.shrink();
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: OutlinedButton.icon(
-                onPressed: SpeechService.instance.stop,
-                icon: const Icon(Icons.stop_circle_outlined, size: 18),
-                label: const Text('Ovozni to‘xtatish'),
-              ),
-            );
-          },
-        ),
-        // Stitch-inspired Coral Voice Orb footer
+        // Live voice controls
         Container(
           width: double.infinity,
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
@@ -584,91 +702,68 @@ class _ChatTabState extends State<ChatTab> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  if (_isRecording)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 18),
-                      child: IconButton.outlined(
-                        tooltip: 'Bekor qilish',
-                        onPressed: _cancelRecording,
-                        icon: const Icon(Icons.close_rounded),
+              GestureDetector(
+                onTap: _isLive || _startingLive
+                    ? _stopLiveConversation
+                    : (_sending ? null : _startLiveConversation),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  width: 76,
+                  height: 76,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: _sending || _startingLive
+                        ? AppTheme.secondary
+                        : (_isLive ? AppTheme.primary : AppTheme.tertiary),
+                    boxShadow: [
+                      BoxShadow(
+                        color: (_isLive ? AppTheme.primary : AppTheme.tertiary)
+                            .withValues(alpha: 0.28),
+                        blurRadius: 18,
+                        offset: const Offset(0, 6),
                       ),
-                    ),
-                  AnimatedContainer(
-                    duration: const Duration(milliseconds: 120),
-                    padding: EdgeInsets.all(
-                      _isRecording ? 8.0 + (_voiceLevel * 12.0) : 0,
-                    ),
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: _isRecording
-                          ? AppTheme.primary.withValues(alpha: 0.14)
-                          : Colors.transparent,
-                    ),
-                    child: GestureDetector(
-                      onTap: _sending
-                          ? null
-                          : (_isRecording
-                              ? _stopAndSendRecording
-                              : _startRecording),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 180),
-                        width: 78,
-                        height: 78,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: _sending
-                              ? AppTheme.secondary
-                              : (_isRecording
-                                  ? AppTheme.primary
-                                  : AppTheme.tertiary),
-                          boxShadow: [
-                            BoxShadow(
-                              color: (_isRecording
-                                      ? AppTheme.primary
-                                      : AppTheme.tertiary)
-                                  .withValues(alpha: 0.28),
-                              blurRadius: 18,
-                              offset: const Offset(0, 6),
-                            ),
-                          ],
-                        ),
-                        child: _sending
-                            ? const Padding(
-                                padding: EdgeInsets.all(24),
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 3,
-                                  color: Colors.white,
-                                ),
-                              )
-                            : Icon(
-                                _isRecording
-                                    ? Icons.stop_rounded
-                                    : Icons.mic_rounded,
-                                color: Colors.white,
-                                size: 36,
-                              ),
-                      ),
-                    ),
+                    ],
                   ),
-                  if (_isRecording) const SizedBox(width: 58),
-                ],
+                  child: _sending || _startingLive
+                      ? const Padding(
+                          padding: EdgeInsets.all(23),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 3,
+                            color: Colors.white,
+                          ),
+                        )
+                      : Icon(
+                          _isLive ? Icons.stop_rounded : Icons.mic_rounded,
+                          color: Colors.white,
+                          size: 34,
+                        ),
+                ),
               ),
               const SizedBox(height: 10),
               Text(
-                _sending
-                    ? 'AI ovozingizni tinglab javob yozmoqda...'
-                    : (_isRecording
-                        ? 'Tinglanmoqda ($mm:$ss) • Yuborish uchun bosing'
-                        : 'Gapirish uchun bosing'),
+                _startingLive
+                    ? 'Ulanmoqda... bekor qilish uchun bosing'
+                    : (_sending
+                          ? 'Oldingi javob tayyorlanmoqda...'
+                          : (_isLive
+                                ? 'Jonli suhbat • $mm:$ss • Gapiring, AI javob beradi'
+                                : 'Jonli suhbatni boshlash uchun bosing')),
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w700,
-                  color: _isRecording ? AppTheme.primary : AppTheme.onSurface,
+                  color: _isLive ? AppTheme.primary : AppTheme.onSurface,
                 ),
               ),
+              if (_isLive) ...[
+                const SizedBox(height: 3),
+                const Text(
+                  'Tugatish uchun tugmani yana bosing',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: AppTheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -692,7 +787,7 @@ class _ChatTabState extends State<ChatTab> {
                     ),
                     const SizedBox(height: 10),
                     const Text(
-                      'Uch tilli AI Tutor',
+                      'Uch tilli AI yordamchi',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 18,
@@ -701,7 +796,7 @@ class _ChatTabState extends State<ChatTab> {
                     ),
                     const SizedBox(height: 6),
                     const Text(
-                      'Har bir AI javobi English, Русский va O‘zbekcha bo‘limlarda ko‘rsatiladi va ovoz bilan tinglash mumkin.',
+                      'Lug‘atingizdagi so‘zlar bilan mashq qiling. Javoblar uch tilda chiqadi.',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         color: AppTheme.onSurfaceVariant,
@@ -711,16 +806,17 @@ class _ChatTabState extends State<ChatTab> {
                     ),
                     const SizedBox(height: 16),
                     ...[
-                      'Lug‘atimdagi qiyin so‘zlardan 3 ta misol gap tuzib ber',
-                      'Bugungi so‘zlar bilan qisqa dialog mashq qilaylik',
-                      'Menga 3 ta tarjima savoli ber va tekshir',
+                      'Qiyin so‘zlarimdan savol ber',
+                      'Qisqa dialog qilaylik',
                     ].map(
                       (starter) => Padding(
                         padding: const EdgeInsets.only(bottom: 8),
                         child: OutlinedButton.icon(
                           onPressed: _sending ? null : () => _send(starter),
-                          icon: const Icon(Icons.chat_bubble_outline_rounded,
-                              size: 17),
+                          icon: const Icon(
+                            Icons.chat_bubble_outline_rounded,
+                            size: 17,
+                          ),
                           label: Align(
                             alignment: Alignment.centerLeft,
                             child: Text(starter),
@@ -752,8 +848,9 @@ class _ChatTabState extends State<ChatTab> {
                                 SizedBox(
                                   width: 16,
                                   height: 16,
-                                  child:
-                                      CircularProgressIndicator(strokeWidth: 2),
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
                                 ),
                                 SizedBox(width: 10),
                                 Text('AI uch tilda javob tayyorlamoqda...'),
@@ -788,26 +885,6 @@ class _ChatTabState extends State<ChatTab> {
           padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
           child: Row(
             children: [
-              // Quick voice switch / hold-tap mic right next to input
-              IconButton(
-                tooltip: _isRecording
-                    ? 'Yozishni tugatish'
-                    : 'Ovozli xabar yuborish',
-                onPressed: _sending
-                    ? null
-                    : (_isRecording ? _stopAndSendRecording : _startRecording),
-                style: IconButton.styleFrom(
-                  backgroundColor: _isRecording
-                      ? AppTheme.tertiary
-                      : AppTheme.primarySoft,
-                  foregroundColor:
-                      _isRecording ? Colors.white : AppTheme.primary,
-                ),
-                icon: Icon(
-                  _isRecording ? Icons.stop_rounded : Icons.mic_rounded,
-                ),
-              ),
-              const SizedBox(width: 6),
               Expanded(
                 child: TextField(
                   controller: _inputCtrl,
@@ -816,16 +893,14 @@ class _ChatTabState extends State<ChatTab> {
                   textInputAction: TextInputAction.send,
                   onSubmitted: (_) => _send(),
                   decoration: InputDecoration(
-                    hintText: _isRecording
-                        ? 'Tinglanmoqda (${_recordSeconds}s)... to‘xtating'
-                        : 'Savol yozing (istalgan tilda)...',
+                    hintText: 'Savol yozing (istalgan tilda)...',
                     isDense: true,
                   ),
                 ),
               ),
               const SizedBox(width: 6),
               IconButton.filled(
-                onPressed: _sending || _isRecording ? null : () => _send(),
+                onPressed: _sending || _isLive ? null : () => _send(),
                 icon: const Icon(Icons.send_rounded),
               ),
             ],
@@ -858,7 +933,9 @@ class _ModePill extends StatelessWidget {
         duration: const Duration(milliseconds: 140),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
         decoration: BoxDecoration(
-          color: selected ? AppTheme.surfaceContainerLowest : Colors.transparent,
+          color: selected
+              ? AppTheme.surfaceContainerLowest
+              : Colors.transparent,
           borderRadius: BorderRadius.circular(16),
           boxShadow: selected
               ? [
@@ -948,6 +1025,54 @@ class _TrilingualAiBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final msgKey = message.timestamp.microsecondsSinceEpoch.toString();
+    final sections = <Widget>[];
+    void addSection({
+      required String text,
+      required String badge,
+      required String languageCode,
+      required String suffix,
+      required Color background,
+      required Color accent,
+    }) {
+      if (text.trim().isEmpty) return;
+      if (sections.isNotEmpty) sections.add(const SizedBox(height: 8));
+      sections.add(
+        _LangSectionBox(
+          badge: badge,
+          text: text,
+          langCode: languageCode,
+          utteranceId: 'chat_${msgKey}_$suffix',
+          bgColor: background,
+          accentColor: accent,
+        ),
+      );
+    }
+
+    addSection(
+      text: message.englishText,
+      badge: 'EN • English',
+      languageCode: 'en',
+      suffix: 'en',
+      background: const Color(0xFFEFF6FF),
+      accent: const Color(0xFF1D4ED8),
+    );
+    addSection(
+      text: message.russianText,
+      badge: 'RU • Русский',
+      languageCode: 'ru',
+      suffix: 'ru',
+      background: const Color(0xFFF0FDFA),
+      accent: const Color(0xFF0F766E),
+    );
+    addSection(
+      text: message.uzbekText,
+      badge: 'UZ • O‘zbekcha',
+      languageCode: 'uz',
+      suffix: 'uz',
+      background: const Color(0xFFECFDF5),
+      accent: const Color(0xFF047857),
+    );
+
     return Align(
       alignment: Alignment.centerLeft,
       child: Card(
@@ -956,32 +1081,7 @@ class _TrilingualAiBubble extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _LangSectionBox(
-                badge: 'EN • English',
-                text: message.englishText,
-                langCode: 'en',
-                utteranceId: 'chat_${msgKey}_en',
-                bgColor: const Color(0xFFEFF6FF),
-                accentColor: const Color(0xFF1D4ED8),
-              ),
-              const SizedBox(height: 8),
-              _LangSectionBox(
-                badge: 'RU • Русский',
-                text: message.russianText,
-                langCode: 'ru',
-                utteranceId: 'chat_${msgKey}_ru',
-                bgColor: const Color(0xFFF0FDFA),
-                accentColor: const Color(0xFF0F766E),
-              ),
-              const SizedBox(height: 8),
-              _LangSectionBox(
-                badge: 'UZ • O‘zbekcha',
-                text: message.uzbekText,
-                langCode: 'uz',
-                utteranceId: 'chat_${msgKey}_uz',
-                bgColor: const Color(0xFFECFDF5),
-                accentColor: const Color(0xFF047857),
-              ),
+              ...sections,
               if (message.referencedWords.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 Wrap(
@@ -1061,30 +1161,36 @@ class _LangSectionBox extends StatelessWidget {
                   ),
                 ),
               ),
-              ValueListenableBuilder<String?>(
-                valueListenable: SpeechService.instance.activeUtteranceId,
-                builder: (context, activeId, _) {
-                  final speakingThis = activeId == utteranceId;
-                  return InkWell(
-                    borderRadius: BorderRadius.circular(14),
-                    onTap: () => SpeechService.instance.speak(
-                      text,
-                      languageCode: langCode,
-                      utteranceId: utteranceId,
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      child: Icon(
-                        speakingThis
-                            ? Icons.stop_circle_rounded
-                            : Icons.volume_up_rounded,
-                        size: 17,
-                        color: accentColor,
-                      ),
-                    ),
+              FutureBuilder<bool>(
+                future: SpeechService.instance.canSpeak(langCode),
+                builder: (context, availability) {
+                  if (availability.data != true) return const SizedBox.shrink();
+                  return ValueListenableBuilder<String?>(
+                    valueListenable: SpeechService.instance.activeUtteranceId,
+                    builder: (context, activeId, _) {
+                      final speakingThis = activeId == utteranceId;
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => SpeechService.instance.speak(
+                          text,
+                          languageCode: langCode,
+                          utteranceId: utteranceId,
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          child: Icon(
+                            speakingThis
+                                ? Icons.stop_circle_rounded
+                                : Icons.volume_up_rounded,
+                            size: 17,
+                            color: accentColor,
+                          ),
+                        ),
+                      );
+                    },
                   );
                 },
               ),
@@ -1097,6 +1203,63 @@ class _LangSectionBox extends StatelessWidget {
               fontSize: 13.8,
               height: 1.42,
               color: Color(0xFF0F172A),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LiveTranscriptCard extends StatelessWidget {
+  const _LiveTranscriptCard({
+    required this.icon,
+    required this.label,
+    required this.text,
+    required this.color,
+  });
+
+  final IconData icon;
+  final String label;
+  final String text;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppTheme.outlineVariant),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 17, color: AppTheme.primary),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    color: AppTheme.primary,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  text,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    height: 1.4,
+                    color: AppTheme.onSurface,
+                  ),
+                ),
+              ],
             ),
           ),
         ],

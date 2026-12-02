@@ -1,17 +1,26 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../models/language_pair.dart';
 import '../models/word_entry.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 import 'games/fast_match_game.dart';
 import 'games/fill_blank_game.dart';
+import 'games/meteor_blast_game.dart';
 import 'games/test_sprint_game.dart';
 
-/// "O‘yin" tab: configure word pool and launch Tezkor juftlik, Test sprint, or Bo‘sh joyni to‘ldir.
+/// Practice hub for the saved vocabulary games.
 class GamesTab extends StatefulWidget {
-  const GamesTab({super.key, required this.controller});
+  const GamesTab({
+    super.key,
+    required this.controller,
+    this.initialDeckId,
+    this.selectionRequest = 0,
+  });
 
   final AppController controller;
+  final int? initialDeckId;
+  final int selectionRequest;
 
   @override
   State<GamesTab> createState() => _GamesTabState();
@@ -22,10 +31,31 @@ class _GamesTabState extends State<GamesTab> {
   bool _onlyHardAndNew = false;
   bool _swappedDirection = false;
 
+  @override
+  void initState() {
+    super.initState();
+    _selectedDeckId = widget.initialDeckId;
+  }
+
+  @override
+  void didUpdateWidget(covariant GamesTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selectionRequest != widget.selectionRequest) {
+      _selectedDeckId = widget.initialDeckId;
+    }
+  }
+
+  int? _effectiveDeckId() {
+    if (_selectedDeckId == null) return null;
+    final exists = widget.controller.decks.any((d) => d.id == _selectedDeckId);
+    return exists ? _selectedDeckId : null;
+  }
+
   List<WordEntry> _filteredPool() {
     var pool = widget.controller.activePairWords;
-    if (_selectedDeckId != null) {
-      pool = pool.where((w) => w.deckId == _selectedDeckId).toList();
+    final deckId = _effectiveDeckId();
+    if (deckId != null) {
+      pool = pool.where((w) => w.deckId == deckId).toList();
     }
     if (_onlyHardAndNew) {
       pool = pool
@@ -54,8 +84,47 @@ class _GamesTabState extends State<GamesTab> {
       );
       return;
     }
+    Navigator.of(context)
+        .push(MaterialPageRoute(builder: (_) => builder(pool)));
+  }
+
+  void _launchMeteorBlast(
+    BuildContext context, {
+    required LanguagePair pair,
+    required AppController controller,
+  }) {
+    final pool = _filteredPool();
+    final distinctTranslations = pool
+        .map(
+          (word) => word
+              .alignedForPair(pair, swapped: _swappedDirection)
+              .answer
+              .trim()
+              .toLowerCase(),
+        )
+        .where((answer) => answer.isNotEmpty)
+        .toSet()
+        .length;
+    if (distinctTranslations < 2) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Bu o‘yin uchun tarjimasi har xil bo‘lgan kamida 2 ta so‘z kerak.',
+          ),
+        ),
+      );
+      return;
+    }
+
     Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => builder(pool)),
+      MaterialPageRoute(
+        builder: (_) => MeteorBlastGameScreen(
+          words: pool,
+          pair: pair,
+          swapped: _swappedDirection,
+          controller: controller,
+        ),
+      ),
     );
   }
 
@@ -64,137 +133,231 @@ class _GamesTabState extends State<GamesTab> {
     final ctrl = widget.controller;
     final pair = ctrl.selectedPair;
     final pool = _filteredPool();
-
     final directionLabel = _swappedDirection
         ? '${pair.targetDisplayName} → ${pair.sourceDisplayName}'
         : '${pair.sourceDisplayName} → ${pair.targetDisplayName}';
+    final selectedDeckId = _effectiveDeckId();
+    final deckFilterLabel = selectedDeckId == null
+        ? 'Barcha to‘plamlar'
+        : ctrl.decks.firstWhere((deck) => deck.id == selectedDeckId).title;
+    final distinctAnswers = pool
+        .map(
+          (word) => word
+              .alignedForPair(pair, swapped: _swappedDirection)
+              .answer
+              .trim()
+              .toLowerCase(),
+        )
+        .where((answer) => answer.isNotEmpty)
+        .toSet()
+        .length;
 
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
       children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Mashq sozlamalari',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
-                ),
-                const SizedBox(height: 10),
-                if (ctrl.decks.isNotEmpty)
-                  DropdownButtonFormField<int?>(
-                    initialValue: _selectedDeckId != null &&
-                            ctrl.decks.any((d) => d.id == _selectedDeckId)
-                        ? _selectedDeckId
-                        : null,
-                    decoration: const InputDecoration(
-                      labelText: 'To‘plam',
-                      isDense: true,
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'O‘yin tanlang',
+                    style: TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w800,
+                      color: AppTheme.onSurface,
+                      letterSpacing: -0.4,
                     ),
-                    items: [
-                      const DropdownMenuItem<int?>(
-                        value: null,
-                        child: Text('Barcha to‘plamlar'),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    '${pair.displayLabel} · ${pool.length} ta so‘z',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: AppTheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: AppTheme.primarySoft,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.bolt_rounded, color: AppTheme.primary, size: 17),
+                  SizedBox(width: 4),
+                  Text(
+                    '4 mashq',
+                    style: TextStyle(
+                      color: AppTheme.onPrimarySoft,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: ExpansionTile(
+            leading: const Icon(Icons.tune_rounded, color: AppTheme.primary),
+            title: const Text(
+              'To‘plam va filtrlar',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+            ),
+            subtitle: Text(
+              '$deckFilterLabel · ${_onlyHardAndNew ? 'yangi va qiyin' : 'barcha so‘zlar'}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12),
+            ),
+            childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+            children: [
+              if (ctrl.decks.isNotEmpty) ...[
+                DropdownButtonFormField<int?>(
+                  isExpanded: true,
+                  initialValue: _effectiveDeckId(),
+                  decoration: const InputDecoration(
+                    labelText: 'So‘zlar to‘plami',
+                    prefixIcon: Icon(Icons.folder_open_rounded, size: 20),
+                    isDense: true,
+                  ),
+                  items: [
+                    const DropdownMenuItem<int?>(
+                      value: null,
+                      child: Text(
+                        'Barcha to‘plamlar',
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      ...ctrl.decks.map(
-                        (d) => DropdownMenuItem<int?>(
-                          value: d.id,
-                          child: Text(d.title),
+                    ),
+                    ...ctrl.decks.map(
+                      (deck) => DropdownMenuItem<int?>(
+                        value: deck.id,
+                        child: Text(
+                          deck.title,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                    ],
-                    onChanged: (v) => setState(() => _selectedDeckId = v),
-                  ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    FilterChip(
-                      label: const Text('Faqat qiyin va yangi'),
-                      selected: _onlyHardAndNew,
-                      onSelected: (v) => setState(() => _onlyHardAndNew = v),
-                    ),
-                    ActionChip(
-                      avatar: const Icon(Icons.swap_horiz_rounded, size: 18),
-                      label: Text(directionLabel),
-                      onPressed: () {
-                        setState(() => _swappedDirection = !_swappedDirection);
-                      },
                     ),
                   ],
+                  onChanged: (value) => setState(() => _selectedDeckId = value),
                 ),
-                const SizedBox(height: 10),
-                Text(
-                  'Tayyor so‘zlar soni: ${pool.length} ta (${pair.displayLabel})',
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: AppTheme.primary,
+                const SizedBox(height: 8),
+              ],
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () =>
+                      setState(() => _swappedDirection = !_swappedDirection),
+                  icon: const Icon(Icons.swap_horiz_rounded, size: 19),
+                  label: Text(
+                    'Yo‘nalish: $directionLabel',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
-              ],
-            ),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilterChip(
+                  avatar: Icon(
+                    _onlyHardAndNew
+                        ? Icons.filter_alt_rounded
+                        : Icons.filter_alt_outlined,
+                    size: 17,
+                  ),
+                  label: const Text('Yangi va qiyin so‘zlar'),
+                  selected: _onlyHardAndNew,
+                  onSelected: (value) =>
+                      setState(() => _onlyHardAndNew = value),
+                ),
+              ),
+            ],
           ),
         ),
-        const SizedBox(height: 16),
-        _GameModeCard(
-          title: 'Tezkor juftlik',
-          subtitle:
-              'So‘z va tarjimalarni tezkor moslashtiring. Diqqat va tezlik mashqi.',
-          icon: Icons.compare_arrows_rounded,
-          color: AppTheme.primary,
-          requirement: 'Kamida 2 ta so‘z',
-          onPlay: () => _launchGame(
-            context,
-            minWords: 2,
-            builder: (p) => FastMatchGameScreen(
-              words: p,
-              pair: pair,
-              swapped: _swappedDirection,
-              controller: ctrl,
+        const SizedBox(height: 14),
+        GridView.count(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          crossAxisCount: 2,
+          crossAxisSpacing: 10,
+          mainAxisSpacing: 10,
+          childAspectRatio: 1.12,
+          children: [
+            _GameModeCard(
+              title: 'Meteor portlashi',
+              subtitle: 'To‘g‘ri tarjimani tanlang',
+              icon: Icons.rocket_launch_rounded,
+              color: const Color(0xFF7969FF),
+              isFeatured: true,
+              enabled: distinctAnswers >= 2,
+              disabledMessage: '2 xil tarjima kerak',
+              onPlay: () =>
+                  _launchMeteorBlast(context, pair: pair, controller: ctrl),
             ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        _GameModeCard(
-          title: 'Test sprint',
-          subtitle:
-              '60 soniyali tezkor 4 variantli test. Seriya bilan ko‘proq ball to‘plang.',
-          icon: Icons.bolt_rounded,
-          color: AppTheme.hardWordColor,
-          requirement: 'Kamida 2 ta so‘z',
-          onPlay: () => _launchGame(
-            context,
-            minWords: 2,
-            builder: (p) => TestSprintGameScreen(
-              words: p,
-              pair: pair,
-              swapped: _swappedDirection,
-              controller: ctrl,
+            _GameModeCard(
+              title: 'Xotira kartalari',
+              subtitle: 'Juftlarini toping',
+              icon: Icons.grid_view_rounded,
+              color: const Color(0xFF0F7180),
+              enabled: pool.length >= 2,
+              disabledMessage: '2 ta so‘z kerak',
+              onPlay: () => _launchGame(
+                context,
+                minWords: 2,
+                builder: (words) => FastMatchGameScreen(
+                  words: words,
+                  pair: pair,
+                  swapped: _swappedDirection,
+                  controller: ctrl,
+                ),
+              ),
             ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        _GameModeCard(
-          title: 'Bo‘sh joyni to‘ldir',
-          subtitle:
-              'Tarjimani eslab yozing. Zarur bo‘lsa harf yordamidan foydalaning.',
-          icon: Icons.edit_note_rounded,
-          color: AppTheme.secondary,
-          requirement: 'Kamida 1 ta so‘z',
-          onPlay: () => _launchGame(
-            context,
-            minWords: 1,
-            builder: (p) => FillBlankGameScreen(
-              words: p,
-              pair: pair,
-              swapped: _swappedDirection,
-              controller: ctrl,
+            _GameModeCard(
+              title: 'Tezkor test',
+              subtitle: '60 soniyada javob bering',
+              icon: Icons.bolt_rounded,
+              color: const Color(0xFFC25A32),
+              enabled: pool.length >= 2,
+              disabledMessage: '2 ta so‘z kerak',
+              onPlay: () => _launchGame(
+                context,
+                minWords: 2,
+                builder: (words) => TestSprintGameScreen(
+                  words: words,
+                  pair: pair,
+                  swapped: _swappedDirection,
+                  controller: ctrl,
+                ),
+              ),
             ),
-          ),
+            _GameModeCard(
+              title: 'Yoddan yozish',
+              subtitle: 'Tarjimani eslab yozing',
+              icon: Icons.edit_rounded,
+              color: const Color(0xFF347755),
+              enabled: pool.isNotEmpty,
+              disabledMessage: 'Kamida 1 ta so‘z kerak',
+              onPlay: () => _launchGame(
+                context,
+                minWords: 1,
+                builder: (words) => FillBlankGameScreen(
+                  words: words,
+                  pair: pair,
+                  swapped: _swappedDirection,
+                  controller: ctrl,
+                ),
+              ),
+            ),
+          ],
         ),
       ],
     );
@@ -207,76 +370,110 @@ class _GameModeCard extends StatelessWidget {
     required this.subtitle,
     required this.icon,
     required this.color,
-    required this.requirement,
+    required this.enabled,
+    required this.disabledMessage,
     required this.onPlay,
+    this.isFeatured = false,
   });
 
   final String title;
   final String subtitle;
   final IconData icon;
   final Color color;
-  final String requirement;
+  final bool enabled;
+  final String disabledMessage;
   final VoidCallback onPlay;
+  final bool isFeatured;
 
   @override
   Widget build(BuildContext context) {
-    return Card(
+    final foreground = isFeatured ? Colors.white : AppTheme.onSurface;
+    final secondaryForeground = isFeatured
+        ? const Color(0xFFDAD6FF)
+        : AppTheme.onSurfaceVariant;
+
+    return Material(
+      color: isFeatured ? const Color(0xFF1B1742) : Colors.white,
+      borderRadius: BorderRadius.circular(AppTheme.cardRadius),
       child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: onPlay,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Row(
+        onTap: enabled ? onPlay : null,
+        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+        child: Container(
+          padding: const EdgeInsets.all(13),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+            border: Border.all(
+              color: isFeatured
+                  ? const Color(0xFF393364)
+                  : AppTheme.outlineVariant,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Container(
-                width: 52,
-                height: 52,
+                width: 40,
+                height: 40,
                 decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.12),
+                  color: isFeatured ? color : color.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(14),
                 ),
-                child: Icon(icon, color: color, size: 28),
+                child: Icon(
+                  icon,
+                  color: isFeatured ? Colors.white : color,
+                  size: 22,
+                ),
               ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: const TextStyle(
-                        fontSize: 16.5,
+              const Spacer(),
+              Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: foreground,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                enabled ? subtitle : disabledMessage,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: enabled ? secondaryForeground : AppTheme.outline,
+                  fontSize: 11.5,
+                  height: 1.25,
+                ),
+              ),
+              const SizedBox(height: 7),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      enabled ? 'Boshlash' : 'So‘z qo‘shing',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: enabled
+                            ? (isFeatured ? const Color(0xFFFFD166) : color)
+                            : AppTheme.outline,
+                        fontSize: 11.5,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      subtitle,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        color: Color(0xFF475569),
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      requirement,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        color: color,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton(
-                onPressed: onPlay,
-                style: FilledButton.styleFrom(
-                  backgroundColor: color,
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                ),
-                child: const Text('Boshlash'),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    enabled
+                        ? Icons.arrow_forward_rounded
+                        : Icons.lock_outline_rounded,
+                    color: enabled
+                        ? (isFeatured ? const Color(0xFFFFD166) : color)
+                        : AppTheme.outline,
+                    size: 17,
+                  ),
+                ],
               ),
             ],
           ),

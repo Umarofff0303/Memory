@@ -8,6 +8,7 @@ import '../../models/word_entry.dart';
 import '../../state/app_controller.dart';
 import '../../theme/app_theme.dart';
 import 'game_summary_view.dart';
+import 'game_ui.dart';
 
 /// "Test sprint": 60-second multiple-choice speed quiz over saved vocabulary.
 class TestSprintGameScreen extends StatefulWidget {
@@ -60,6 +61,7 @@ class _TestSprintGameScreenState extends State<TestSprintGameScreen> {
   bool _finished = false;
   final List<WordEntry> _missed = [];
   Timer? _countdownTimer;
+  Timer? _nextQuestionTimer;
 
   @override
   void initState() {
@@ -70,12 +72,27 @@ class _TestSprintGameScreenState extends State<TestSprintGameScreen> {
   @override
   void dispose() {
     _countdownTimer?.cancel();
+    _nextQuestionTimer?.cancel();
     super.dispose();
   }
 
   void _startSprint() {
     _countdownTimer?.cancel();
-    _deckCycle = [...widget.words]..shuffle(_rng);
+    _nextQuestionTimer?.cancel();
+    _deckCycle =
+        widget.words
+            .where(
+              (w) => w
+                  .alignedForPair(widget.pair, swapped: widget.swapped)
+                  .answer
+                  .trim()
+                  .isNotEmpty,
+            )
+            .toList()
+          ..shuffle(_rng);
+    if (_deckCycle.isEmpty) {
+      _deckCycle = [...widget.words]..shuffle(_rng);
+    }
     _cycleIndex = 0;
     _secondsLeft = _sprintDurationSeconds;
     _score = 0;
@@ -110,12 +127,16 @@ class _TestSprintGameScreenState extends State<TestSprintGameScreen> {
     final target = _deckCycle[_cycleIndex++];
     final aligned = target.alignedForPair(widget.pair, swapped: widget.swapped);
 
-    final distractorPool = widget.words
-        .map((w) => w.alignedForPair(widget.pair, swapped: widget.swapped).answer)
-        .where((ans) => ans != aligned.answer)
-        .toSet()
-        .toList()
-      ..shuffle(_rng);
+    final seenAnswers = {aligned.answer.trim().toLowerCase()};
+    final distractorPool = <String>[];
+    for (final w in widget.words) {
+      final ans = w.alignedForPair(widget.pair, swapped: widget.swapped).answer;
+      final normalized = ans.trim().toLowerCase();
+      if (normalized.isNotEmpty && seenAnswers.add(normalized)) {
+        distractorPool.add(ans);
+      }
+    }
+    distractorPool.shuffle(_rng);
 
     final options = [aligned.answer, ...distractorPool.take(3)]..shuffle(_rng);
     _question = _SprintQuestion(
@@ -147,7 +168,8 @@ class _TestSprintGameScreenState extends State<TestSprintGameScreen> {
       }
     });
 
-    Future.delayed(const Duration(milliseconds: 480), () {
+    _nextQuestionTimer?.cancel();
+    _nextQuestionTimer = Timer(const Duration(milliseconds: 480), () {
       if (!mounted || _finished) return;
       setState(_buildNextQuestion);
     });
@@ -158,40 +180,10 @@ class _TestSprintGameScreenState extends State<TestSprintGameScreen> {
     final elapsed = _sprintDurationSeconds - _secondsLeft;
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Test sprint'),
-        actions: [
-          if (!_finished)
-            Padding(
-              padding: const EdgeInsets.only(right: 16),
-              child: Center(
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: (_secondsLeft <= 10
-                            ? Colors.red.shade600
-                            : AppTheme.primary)
-                        .withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Text(
-                    '${_secondsLeft}s',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w800,
-                      color: _secondsLeft <= 10
-                          ? Colors.red.shade700
-                          : AppTheme.primary,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
+      appBar: AppBar(title: const Text('Tezkor test')),
       body: _finished
           ? GameSummaryView(
-              title: 'Test sprint',
+              title: 'Tezkor test',
               score: _score,
               correctCount: _correctCount,
               totalCount: _answeredCount,
@@ -202,138 +194,72 @@ class _TestSprintGameScreenState extends State<TestSprintGameScreen> {
               controller: widget.controller,
               onPlayAgain: () => setState(_startSprint),
             )
-          : Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  LinearProgressIndicator(
-                    value: _secondsLeft / _sprintDurationSeconds,
-                    minHeight: 7,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Text(
-                        'Ball: $_score',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w800,
-                          fontSize: 15,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Text(
-                        'To‘g‘ri: $_correctCount/$_answeredCount',
-                        style: const TextStyle(color: Color(0xFF64748B)),
-                      ),
-                      const Spacer(),
-                      if (_streak >= 2)
-                        Text(
-                          '🔥 ${_streak}x',
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w800,
-                            color: AppTheme.hardWordColor,
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 18),
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(22),
-                      child: Column(
-                        children: [
-                          if (_question.word.extraNote.isNotEmpty)
-                            Container(
-                              margin: const EdgeInsets.only(bottom: 8),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFF1F5F9),
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Text(
-                                _question.word.extraNote,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  color: Color(0xFF475569),
-                                ),
-                              ),
-                            ),
-                          Text(
-                            _question.prompt,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              fontSize: 22,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ],
-                      ),
+          : ListView(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+              children: [
+                GameProgressHeader(
+                  label: 'Sprint vaqti',
+                  progress: _secondsLeft / _sprintDurationSeconds,
+                  value: '00:${_secondsLeft.toString().padLeft(2, '0')}',
+                  color: _secondsLeft <= 10
+                      ? AppTheme.tertiary
+                      : AppTheme.primary,
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    GameStatPill(
+                      icon: Icons.stars_rounded,
+                      label: 'Ball',
+                      value: '$_score',
+                      color: AppTheme.tertiary,
                     ),
+                    const SizedBox(width: 8),
+                    GameStatPill(
+                      icon: Icons.check_circle_outline_rounded,
+                      label: 'To‘g‘ri',
+                      value: '$_correctCount/$_answeredCount',
+                      color: AppTheme.secondary,
+                    ),
+                    const SizedBox(width: 8),
+                    GameStatPill(
+                      icon: Icons.local_fire_department_rounded,
+                      label: 'Seriya',
+                      value: '${_streak}x',
+                      color: AppTheme.hardWordColor,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                GamePromptCard(
+                  prompt: _question.prompt,
+                  note: _question.word.extraNote.isEmpty
+                      ? null
+                      : _question.word.extraNote,
+                ),
+                const SizedBox(height: 20),
+                const Text(
+                  'TO‘G‘RI JAVOBNI TANLANG',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    letterSpacing: 1,
+                    fontWeight: FontWeight.w800,
+                    color: AppTheme.onSurfaceVariant,
                   ),
-                  const SizedBox(height: 16),
-                  ...List.generate(_question.options.length, (i) {
-                    final option = _question.options[i];
-                    final isCorrect = option == _question.correctAnswer;
-                    final isChosen = _chosenOptionIndex == i;
-
-                    Color bg = Colors.white;
-                    Color border = AppTheme.outlineVariant;
-                    Color fg = const Color(0xFF0F172A);
-
-                    if (_locked) {
-                      if (isCorrect) {
-                        bg = const Color(0xFFECFDF5);
-                        border = AppTheme.masteredWordColor;
-                        fg = const Color(0xFF065F46);
-                      } else if (isChosen) {
-                        bg = const Color(0xFFFEF2F2);
-                        border = Colors.red.shade500;
-                        fg = Colors.red.shade800;
-                      }
-                    }
-
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: Material(
-                        color: bg,
-                        borderRadius: BorderRadius.circular(14),
-                        child: InkWell(
-                          onTap: () => _selectOption(i),
-                          borderRadius: BorderRadius.circular(14),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 15,
-                            ),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(
-                                color: border,
-                                width: _locked && (isCorrect || isChosen)
-                                    ? 1.8
-                                    : 1.2,
-                              ),
-                            ),
-                            child: Text(
-                              option,
-                              style: TextStyle(
-                                fontSize: 15.5,
-                                fontWeight: FontWeight.w600,
-                                color: fg,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  }),
-                ],
-              ),
+                ),
+                const SizedBox(height: 10),
+                ...List.generate(_question.options.length, (i) {
+                  final option = _question.options[i];
+                  return GameAnswerOption(
+                    text: option,
+                    index: i,
+                    locked: _locked,
+                    correct: option == _question.correctAnswer,
+                    chosen: _chosenOptionIndex == i,
+                    onTap: () => _selectOption(i),
+                  );
+                }),
+              ],
             ),
     );
   }

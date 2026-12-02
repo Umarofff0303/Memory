@@ -9,8 +9,9 @@ import '../../state/app_controller.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/answer_matcher.dart';
 import 'game_summary_view.dart';
+import 'game_ui.dart';
 
-/// "Bo‘sh joyni to‘ldir": recall and type the missing translation with letter hints.
+/// "Yoddan yozish": recall and type the missing translation with letter hints.
 class FillBlankGameScreen extends StatefulWidget {
   const FillBlankGameScreen({
     super.key,
@@ -83,12 +84,22 @@ class _FillBlankGameScreenState extends State<FillBlankGameScreen> {
   }
 
   void _revealHint() {
+    if (_questions.isEmpty) return;
     final aligned = _questions[_index].alignedForPair(
       widget.pair,
       swapped: widget.swapped,
     );
-    if (_hintLetters < aligned.answer.length) {
-      setState(() => _hintLetters++);
+    final answer = aligned.answer;
+    var next = _hintLetters;
+    while (next < answer.length) {
+      final ch = answer[next];
+      next++;
+      if (ch != ' ' && ch != ',' && ch != ';') {
+        break;
+      }
+    }
+    if (next != _hintLetters) {
+      setState(() => _hintLetters = next);
     }
   }
 
@@ -149,32 +160,24 @@ class _FillBlankGameScreenState extends State<FillBlankGameScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_questions.isEmpty) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Yoddan yozish')),
+        body: const Center(child: Text('Mashq uchun so‘z topilmadi.')),
+      );
+    }
     final current = _questions[_index];
-    final aligned = current.alignedForPair(widget.pair, swapped: widget.swapped);
+    final aligned = current.alignedForPair(
+      widget.pair,
+      swapped: widget.swapped,
+    );
     final answerLabel = LanguagePair.languageNameForCode(aligned.answerCode);
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Bo‘sh joyni to‘ldir'),
-        actions: [
-          if (!_finished)
-            Padding(
-              padding: const EdgeInsets.only(right: 16),
-              child: Center(
-                child: Text(
-                  '${_index + 1}/${_questions.length} • $_score ball',
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    color: AppTheme.primary,
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
+      appBar: AppBar(title: const Text('Yoddan yozish')),
       body: _finished
           ? GameSummaryView(
-              title: 'Bo‘sh joyni to‘ldir',
+              title: 'Yoddan yozish',
               score: _score,
               correctCount: _correctCount,
               totalCount: _questions.length,
@@ -186,71 +189,113 @@ class _FillBlankGameScreenState extends State<FillBlankGameScreen> {
               onPlayAgain: () => setState(_startNewGame),
             )
           : ListView(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
               children: [
-                LinearProgressIndicator(
-                  value: (_index + 1) / _questions.length,
-                  minHeight: 7,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                const SizedBox(height: 16),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (current.extraNote.isNotEmpty)
-                          Container(
-                            margin: const EdgeInsets.only(bottom: 10),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFF1F5F9),
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Text(
-                              current.extraNote,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: Color(0xFF475569),
-                              ),
-                            ),
-                          ),
-                        Text(
-                          aligned.prompt,
-                          style: const TextStyle(
-                            fontSize: 22,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFF8FAFC),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: AppTheme.outlineVariant),
-                          ),
-                          child: Text(
-                            '$answerLabel tarjimasi: ${_checked ? aligned.answer : _maskedPreview(aligned.answer)}',
-                            style: const TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: 0.4,
-                              color: Color(0xFF334155),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                GameProgressHeader(
+                  label: 'Savol ${_index + 1} / ${_questions.length}',
+                  progress: (_index + 1) / _questions.length,
+                  value: '${_questions.length - _index - 1} ta qoldi',
                 ),
                 const SizedBox(height: 14),
+                Row(
+                  children: [
+                    GameStatPill(
+                      icon: Icons.stars_rounded,
+                      label: 'Ball',
+                      value: '$_score',
+                      color: AppTheme.tertiary,
+                    ),
+                    const SizedBox(width: 8),
+                    GameStatPill(
+                      icon: Icons.timer_outlined,
+                      label: 'Vaqt',
+                      value: '${_elapsedSeconds}s',
+                      color: AppTheme.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    GameStatPill(
+                      icon: Icons.lightbulb_outline_rounded,
+                      label: 'Yordam',
+                      value: '$_hintLetters harf',
+                      color: AppTheme.hardWordColor,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                GamePromptCard(
+                  prompt: aligned.prompt,
+                  note: current.extraNote.isEmpty ? null : current.extraNote,
+                  eyebrow: 'TARJIMASINI ESLANG',
+                ),
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 15,
+                    vertical: 13,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(17),
+                    border: Border.all(color: AppTheme.outlineVariant),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: AppTheme.primarySoft,
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                        child: const Icon(
+                          Icons.edit_note_rounded,
+                          size: 19,
+                          color: AppTheme.primary,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '$answerLabel tarjimasi',
+                              style: const TextStyle(
+                                fontSize: 10.5,
+                                color: AppTheme.onSurfaceVariant,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              _checked
+                                  ? aligned.answer
+                                  : _maskedPreview(aligned.answer),
+                              style: const TextStyle(
+                                fontSize: 16,
+                                letterSpacing: 1,
+                                fontWeight: FontWeight.w800,
+                                color: AppTheme.onSurface,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 18),
+                const Text(
+                  'JAVOBINGIZ',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    letterSpacing: 1,
+                    fontWeight: FontWeight.w800,
+                    color: AppTheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 8),
                 TextField(
                   controller: _answerCtrl,
                   focusNode: _focusNode,
@@ -259,20 +304,21 @@ class _FillBlankGameScreenState extends State<FillBlankGameScreen> {
                   textInputAction: TextInputAction.done,
                   onSubmitted: (_) => _checkAnswer(),
                   decoration: InputDecoration(
+                    prefixIcon: const Icon(Icons.keyboard_alt_outlined),
                     labelText: '$answerLabel so‘zni yozing',
-                    hintText: 'Javobingizni kiriting...',
+                    hintText: 'Tarjimani kiriting',
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 14),
                 if (_checked)
                   Container(
-                    margin: const EdgeInsets.only(bottom: 12),
-                    padding: const EdgeInsets.all(12),
+                    margin: const EdgeInsets.only(bottom: 14),
+                    padding: const EdgeInsets.all(15),
                     decoration: BoxDecoration(
                       color: _lastCorrect
-                          ? const Color(0xFFECFDF5)
-                          : const Color(0xFFFEF2F2),
-                      borderRadius: BorderRadius.circular(12),
+                          ? AppTheme.secondarySoft
+                          : const Color(0xFFFEF0EE),
+                      borderRadius: BorderRadius.circular(18),
                       border: Border.all(
                         color: _lastCorrect
                             ? AppTheme.masteredWordColor
@@ -282,14 +328,30 @@ class _FillBlankGameScreenState extends State<FillBlankGameScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          _lastCorrect ? 'To‘g‘ri!' : 'Noto‘g‘ri',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w800,
-                            color: _lastCorrect
-                                ? const Color(0xFF065F46)
-                                : Colors.red.shade800,
-                          ),
+                        Row(
+                          children: [
+                            Icon(
+                              _lastCorrect
+                                  ? Icons.check_circle_rounded
+                                  : Icons.lightbulb_rounded,
+                              color: _lastCorrect
+                                  ? AppTheme.secondary
+                                  : AppTheme.tertiary,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              _lastCorrect
+                                  ? 'Ajoyib, to‘g‘ri!'
+                                  : 'Keyingi safar eslab qolasiz',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                color: _lastCorrect
+                                    ? AppTheme.secondary
+                                    : AppTheme.tertiary,
+                              ),
+                            ),
+                          ],
                         ),
                         if (!_lastCorrect) ...[
                           const SizedBox(height: 4),
@@ -307,8 +369,10 @@ class _FillBlankGameScreenState extends State<FillBlankGameScreen> {
                       Expanded(
                         child: OutlinedButton.icon(
                           onPressed: _revealHint,
-                          icon: const Icon(Icons.lightbulb_outline_rounded,
-                              size: 18),
+                          icon: const Icon(
+                            Icons.lightbulb_outline_rounded,
+                            size: 18,
+                          ),
                           label: const Text('Yordam (harf)'),
                         ),
                       ),
@@ -320,8 +384,8 @@ class _FillBlankGameScreenState extends State<FillBlankGameScreen> {
                         child: Text(
                           _checked
                               ? (_index + 1 >= _questions.length
-                                  ? 'Natijani ko‘rish'
-                                  : 'Keyingi savol')
+                                    ? 'Natijani ko‘rish'
+                                    : 'Keyingi savol')
                               : 'Tekshirish',
                         ),
                       ),
