@@ -11,6 +11,7 @@ import 'package:memory_vocab/models/language_pair.dart';
 import 'package:memory_vocab/models/word_entry.dart';
 import 'package:memory_vocab/services/gemini_live_service.dart';
 import 'package:memory_vocab/services/gemini_service.dart';
+import 'package:memory_vocab/services/secure_key_service.dart';
 import 'package:memory_vocab/utils/answer_matcher.dart';
 
 class _StubAdapter implements HttpClientAdapter {
@@ -35,9 +36,17 @@ class _FakeWebSocket extends Stream<dynamic> implements WebSocket {
   final List<String> sentMessages = [];
   int _readyState = WebSocket.open;
   bool closed = false;
+  int? _closeCode;
+  String? _closeReason;
 
   @override
   int get readyState => _readyState;
+
+  @override
+  int? get closeCode => _closeCode;
+
+  @override
+  String? get closeReason => _closeReason;
 
   @override
   void add(dynamic data) {
@@ -50,6 +59,8 @@ class _FakeWebSocket extends Stream<dynamic> implements WebSocket {
   Future<void> close([int? code, String? reason]) async {
     _readyState = WebSocket.closed;
     closed = true;
+    _closeCode = code;
+    _closeReason = reason;
     if (!incoming.isClosed) {
       await incoming.close();
     }
@@ -161,6 +172,8 @@ void main() {
     Map<String, dynamic>? lastChatBody;
     dio.httpClientAdapter = _StubAdapter((options) async {
       final body = options.data as Map<String, dynamic>;
+      final genConfig = body['generationConfig'] as Map<String, dynamic>?;
+      expect(genConfig?.containsKey('temperature') ?? false, isFalse);
       final promptText = body.toString();
 
       if (promptText.contains('cards')) {
@@ -442,5 +455,140 @@ void main() {
     expect(player.events.last, 'stop');
     expect(fakeSocket.closed, isTrue);
     expect(errors, isEmpty);
+  });
+
+  test('normalizeApiKey, 400 error discrimination, 429 fallback, and Live fallback',
+      () async {
+    expect(normalizeApiKey('  "AIzaLive\nKey1"  '), 'AIzaLiveKey1');
+
+    // 400 API_KEY_INVALID vs 400 non-auth payload + 429 model fallback
+    final urls = <String>[];
+    String? headerKey;
+    final dio = Dio();
+    dio.httpClientAdapter = _StubAdapter((options) async {
+      urls.add(options.uri.toString());
+      headerKey = options.headers['x-goog-api-key']?.toString();
+      if (urls.length == 1) {
+        return ResponseBody.fromString(
+          jsonEncode({
+            'error': {
+              'message': 'API key not valid. Please pass a valid API key.',
+              'details': [
+                {'reason': 'API_KEY_INVALID'},
+              ],
+            },
+          }),
+          400,
+          headers: {Headers.contentTypeHeader: ['application/json']},
+        );
+      }
+      if (urls.length == 2) {
+        return ResponseBody.fromString(
+          jsonEncode({
+            'error': {'message': 'Invalid value in field contents'},
+          }),
+          400,
+          headers: {Headers.contentTypeHeader: ['application/json']},
+        );
+      }
+      if (urls.length == 3) {
+        return ResponseBody.fromString(
+          jsonEncode({
+            'error': {'message': 'Quota exceeded for gemini-3.8-flash'},
+          }),
+          429,
+          headers: {Headers.contentTypeHeader: ['application/json']},
+        );
+      }
+      return ResponseBody.fromString(
+        jsonEncode({
+          'candidates': [
+            {
+              'content': {
+                'parts': [
+                  {'text': 'OK'},
+                ],
+              },
+              'finishReason': 'STOP',
+            },
+          ],
+        }),
+        200,
+        headers: {Headers.contentTypeHeader: ['application/json']},
+      );
+    });
+
+    final service = GeminiService(dio: dio);
+    await expectLater(
+      () => service.testApiKey(' "bad\nkey" '),
+      throwsA(
+        isA<ApiException>()
+            .having((e) => e.statusCode, 'statusCode', 400)
+            .having((e) => e.isAuthError, 'auth', isTrue),
+      ),
+    );
+    expect(headerKey, 'badkey');
+
+    await expectLater(
+      () => service.testApiKey('ok-key'),
+      throwsA(
+        isA<ApiException>()
+            .having((e) => e.statusCode, 'statusCode', 400)
+            .having((e) => e.isAuthError, 'auth', isFalse)
+            .having((e) => e.message, 'msg', contains('Invalid value')),
+      ),
+    );
+
+    final okReply = await service.testApiKey('ok-key');
+    expect(okReply, 'OK');
+    expect(urls[2], contains('gemini-3.8-flash'));
+    expect(urls[3], contains('gemini-3.7-flash'));
+    expect(service.activeModel, 'gemini-3.7-flash');
+
+    // Live API falls back when primary model closes with model-not-found before setupComplete.
+    var connectCount = 0;
+    final sentSetupModels = <String>[];
+    final firstSocket = _FakeWebSocket();
+    final secondSocket = _FakeWebSocket();
+    final player = _RecordingAudioPlayer();
+    final live = GeminiLiveService(
+      apiKey: ' "live-key\n42" ',
+      systemInstruction: 'Speak Uzbek',
+      onInputTranscript: (_) {},
+      onOutputTranscript: (_) {},
+      onTurnComplete: () {},
+      onError: (_) {},
+      socketConnector: (uri) async {
+        expect(uri.queryParameters['key'], 'live-key42');
+        connectCount++;
+        if (connectCount == 1) {
+          scheduleMicrotask(() {
+            firstSocket.close(
+              1008,
+              'models/gemini-3.8-live is not found for API version v1beta',
+            );
+          });
+          return firstSocket;
+        }
+        scheduleMicrotask(() {
+          secondSocket.incoming.add(jsonEncode({'setupComplete': {}}));
+        });
+        return secondSocket;
+      },
+      audioPlayer: player,
+    );
+
+    await live.start();
+    expect(connectCount, 2);
+    for (final s in [firstSocket, secondSocket]) {
+      final setup = jsonDecode(s.sentMessages.first) as Map;
+      sentSetupModels.add(setup['setup']['model'] as String);
+    }
+    expect(sentSetupModels, [
+      'models/gemini-3.8-live',
+      'models/gemini-3.1-flash-live-preview',
+    ]);
+    expect(live.activeModel, 'gemini-3.1-flash-live-preview');
+    await live.stop();
   });
 }

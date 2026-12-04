@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../services/gemini_service.dart';
+import '../services/secure_key_service.dart';
 import '../state/app_controller.dart';
 import '../theme/app_theme.dart';
 
@@ -39,7 +40,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _saveKey() async {
-    final text = _keyController.text.trim();
+    final text = normalizeApiKey(_keyController.text);
     if (text.isEmpty) {
       setState(() {
         _statusMessage = 'Saqlash uchun Gemini API kalitini kiriting.';
@@ -47,6 +48,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       });
       return;
     }
+    _keyController.text = text;
     setState(() {
       _isSaving = true;
       _statusMessage = null;
@@ -70,8 +72,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _testKey() async {
-    final candidate = _keyController.text.trim();
+    final candidate = normalizeApiKey(_keyController.text);
     final testingCustom = candidate.isNotEmpty;
+    if (testingCustom) {
+      _keyController.text = candidate;
+    }
     if (!testingCustom && !widget.controller.hasApiKey) {
       setState(() {
         _statusMessage = 'Tekshirish uchun avval Gemini API kalitini kiriting.';

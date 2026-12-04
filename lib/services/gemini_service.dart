@@ -7,6 +7,7 @@ import '../models/chat_message.dart';
 import '../models/generated_text.dart';
 import '../models/language_pair.dart';
 import '../models/word_entry.dart';
+import 'secure_key_service.dart';
 
 /// Structured error thrown by [GeminiService] with user-friendly messages.
 class ApiException implements Exception {
@@ -77,6 +78,7 @@ class GeminiService {
     'gemini-3.6-flash',
     'gemini-3.5-flash-lite',
     'gemini-flash-latest',
+    'gemini-2.5-flash',
   ];
 
   static String endpointForModel(String model) =>
@@ -95,7 +97,7 @@ class GeminiService {
     final text = await _generateRawText(
       apiKey: apiKey,
       prompt: 'Reply with exactly: OK',
-      generationConfig: const {'temperature': 0.0, 'maxOutputTokens': 1024},
+      generationConfig: const {'maxOutputTokens': 1024},
     );
     return text.trim().isEmpty ? 'OK' : text.trim();
   }
@@ -134,7 +136,6 @@ Rules:
       systemInstruction: systemPrompt,
       prompt: cleanInput,
       generationConfig: const {
-        'temperature': 0.2,
         'maxOutputTokens': 8192,
         'responseMimeType': 'application/json',
         'responseSchema': {
@@ -250,7 +251,6 @@ $vocabLines
       systemInstruction: systemPrompt,
       prompt: userPrompt,
       generationConfig: const {
-        'temperature': 0.7,
         'maxOutputTokens': 8192,
         'responseMimeType': 'application/json',
         'responseSchema': {
@@ -451,7 +451,6 @@ ${contextSlice.isEmpty ? '(No saved words yet in this pair.)' : contextSlice}
         },
         'contents': contents,
         'generationConfig': {
-          'temperature': 0.6,
           'maxOutputTokens': 4096,
           'responseMimeType': 'application/json',
           'responseSchema': {
@@ -501,21 +500,30 @@ ${contextSlice.isEmpty ? '(No saved words yet in this pair.)' : contextSlice}
     return _postGenerateContent(apiKey: apiKey, body: body);
   }
 
+  static bool _isAuthErrorPayload(int? status, Object? data) {
+    if (status == 401 || status == 403) return true;
+    if (status != 400) return false;
+    final msg = (_extractServerErrorMessage(data) ?? '').toLowerCase();
+    final reason = (_extractServerErrorReason(data) ?? '').toLowerCase();
+    return reason.contains('api_key') ||
+        msg.contains('api key') ||
+        msg.contains('api_key') ||
+        msg.contains('permission');
+  }
+
   bool _isModelUnavailableError(DioException e) {
     final status = e.response?.statusCode;
-    final msg = (_extractServerErrorMessage(e.response?.data) ?? '')
-        .toLowerCase();
-    if (msg.contains('api key') ||
-        msg.contains('api_key_invalid') ||
-        status == 401 ||
-        status == 403 ||
-        status == 429) {
+    final data = e.response?.data;
+    if (_isAuthErrorPayload(status, data) || status == 429) {
       return false;
     }
+    final msg = (_extractServerErrorMessage(data) ?? '').toLowerCase();
     return status == 404 ||
         msg.contains('no longer available') ||
         msg.contains('is not found') ||
+        msg.contains('not found for api version') ||
         msg.contains('not supported for generatecontent') ||
+        msg.contains('unknown model') ||
         msg.contains('deprecated');
   }
 
@@ -523,7 +531,7 @@ ${contextSlice.isEmpty ? '(No saved words yet in this pair.)' : contextSlice}
     required String apiKey,
     required Map<String, Object?> body,
   }) async {
-    final cleanKey = apiKey.trim();
+    final cleanKey = normalizeApiKey(apiKey);
     if (cleanKey.isEmpty) {
       throw const ApiException(
         'Gemini API kaliti kiritilmagan. Sozlamalardan shaxsiy kalitingizni kiriting.',
@@ -563,7 +571,8 @@ ${contextSlice.isEmpty ? '(No saved words yet in this pair.)' : contextSlice}
         } on ApiException {
           rethrow;
         } on DioException catch (e) {
-          if (_isModelUnavailableError(e)) {
+          if (_isModelUnavailableError(e) ||
+              e.response?.statusCode == 429) {
             lastModelError = e;
             break;
           }
@@ -716,18 +725,17 @@ ${contextSlice.isEmpty ? '(No saved words yet in this pair.)' : contextSlice}
       case DioExceptionType.badResponse:
       case DioExceptionType.unknown:
         final status = e.response?.statusCode;
-        final serverMsg = _extractServerErrorMessage(e.response?.data);
+        final data = e.response?.data;
+        final serverMsg = _extractServerErrorMessage(data);
         if (status == 400 || status == 401 || status == 403) {
-          final isKeyIssue =
-              serverMsg == null ||
-              serverMsg.toLowerCase().contains('api key') ||
-              serverMsg.toLowerCase().contains('permission') ||
-              status == 401 ||
-              status == 403;
+          final isKeyIssue = _isAuthErrorPayload(status, data);
+          final fallbackMsg = serverMsg != null
+              ? 'So‘rov xatosi ($status): $serverMsg'
+              : 'So‘rov yoki API kalitida xatolik ($status). Sozlamalardan tekshiring.';
           return ApiException(
             isKeyIssue
                 ? 'Gemini API kaliti noto‘g‘ri yoki ruxsati yo‘q ($status). Sozlamalardan kalitni tekshiring.'
-                : 'So‘rov xatosi ($status): $serverMsg',
+                : fallbackMsg,
             statusCode: status,
             isAuthError: isKeyIssue,
           );
@@ -766,6 +774,26 @@ ${contextSlice.isEmpty ? '(No saved words yet in this pair.)' : contextSlice}
       }
     } else if (data is String && data.trim().isNotEmpty) {
       return data.trim();
+    }
+    return null;
+  }
+
+  static String? _extractServerErrorReason(Object? data) {
+    if (data is Map) {
+      final err = data['error'];
+      if (err is Map) {
+        final details = err['details'];
+        if (details is List) {
+          for (final item in details) {
+            if (item is Map && item['reason'] != null) {
+              return item['reason'].toString().trim();
+            }
+          }
+        }
+        if (err['status'] != null) {
+          return err['status'].toString().trim();
+        }
+      }
     }
     return null;
   }

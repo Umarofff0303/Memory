@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 
 import 'gemini_service.dart';
+import 'secure_key_service.dart';
 
 /// Realtime, bidirectional voice session with Gemini Live API.
 ///
@@ -24,6 +25,11 @@ class GeminiLiveService {
        _audioPlayer = audioPlayer ?? LivePcmAudioPlayer.instance;
 
   static const String model = 'gemini-3.8-live';
+  static const List<String> fallbackModels = [
+    'gemini-3.8-live',
+    'gemini-3.1-flash-live-preview',
+    'gemini-2.5-flash-live-preview',
+  ];
   static const String _endpoint =
       'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 
@@ -65,12 +71,15 @@ class GeminiLiveService {
   WebSocket? _socket;
   StreamSubscription<dynamic>? _subscription;
   Completer<void>? _setupCompleter;
+  String _activeModel = model;
   bool _stopping = false;
   bool _startCancelled = false;
   bool _terminalErrorReported = false;
 
+  String get activeModel => _activeModel;
+
   Future<void> start() async {
-    final cleanKey = apiKey.trim();
+    final cleanKey = normalizeApiKey(apiKey);
     if (cleanKey.isEmpty) {
       throw const ApiException(
         'Gemini API kaliti kiritilmagan. Sozlamalardan kalitni kiriting.',
@@ -78,74 +87,143 @@ class GeminiLiveService {
       );
     }
 
+    final modelsToTry = <String>[
+      _activeModel,
+      ...fallbackModels.where((m) => m != _activeModel),
+    ];
+
     _startCancelled = false;
-    for (var attempt = 0; attempt < 2; attempt++) {
-      if (_startCancelled) return;
-      _stopping = false;
-      _terminalErrorReported = false;
-      try {
-        await _connectOnce(cleanKey);
-        if (_startCancelled) await _tearDownConnection();
-        return;
-      } on ApiException catch (e) {
-        await _tearDownConnection();
+    ApiException? lastError;
+
+    for (var modelIndex = 0; modelIndex < modelsToTry.length; modelIndex++) {
+      final liveModel = modelsToTry[modelIndex];
+      final attemptsForModel = modelIndex == 0 ? 2 : 1;
+
+      for (var attempt = 0; attempt < attemptsForModel; attempt++) {
         if (_startCancelled) return;
-        if (attempt == 0 && (e.isNetworkError || (e.statusCode ?? 0) >= 500)) {
-          await Future<void>.delayed(const Duration(milliseconds: 900));
-          continue;
-        }
-        rethrow;
-      } on TimeoutException {
-        await _tearDownConnection();
-        if (_startCancelled) return;
-        if (attempt == 0) {
-          await Future<void>.delayed(const Duration(milliseconds: 900));
-          continue;
-        }
-        throw const ApiException(
-          'Gemini Live ulanishi vaqtida javob bermadi. Internetni tekshirib qayta urinib ko‘ring.',
-          isNetworkError: true,
-        );
-      } on WebSocketException {
-        await _tearDownConnection();
-        if (_startCancelled) return;
-        if (attempt == 0) {
-          await Future<void>.delayed(const Duration(milliseconds: 900));
-          continue;
-        }
-        throw const ApiException(
-          'Gemini Live ulanmadi. API kalitida Live modelga ruxsat borligini va internetni tekshiring.',
-        );
-      } catch (e) {
-        await _tearDownConnection();
-        if (_startCancelled) return;
-        final message = e.toString().toLowerCase();
-        if (attempt == 0 &&
-            (message.contains('503') || message.contains('504'))) {
-          await Future<void>.delayed(const Duration(milliseconds: 900));
-          continue;
-        }
-        if (message.contains('400') ||
-            message.contains('403') ||
-            message.contains('401')) {
+        _stopping = false;
+        _terminalErrorReported = false;
+        try {
+          await _connectOnce(cleanKey, liveModel);
+          if (_startCancelled) {
+            await _tearDownConnection();
+            return;
+          }
+          _activeModel = liveModel;
+          return;
+        } on ApiException catch (e) {
+          await _tearDownConnection();
+          if (_startCancelled) return;
+          if (e.isAuthError) rethrow;
+          lastError = e;
+          if (_isLiveModelUnavailable(e)) {
+            break;
+          }
+          if (attempt == 0 &&
+              attemptsForModel > 1 &&
+              (e.isNetworkError || (e.statusCode ?? 0) >= 500)) {
+            await Future<void>.delayed(const Duration(milliseconds: 900));
+            continue;
+          }
+          if ((e.statusCode ?? 0) >= 500 || e.statusCode == 429) {
+            break;
+          }
+          rethrow;
+        } on TimeoutException {
+          await _tearDownConnection();
+          if (_startCancelled) return;
+          if (attempt == 0 && attemptsForModel > 1) {
+            await Future<void>.delayed(const Duration(milliseconds: 900));
+            continue;
+          }
           throw const ApiException(
-            'Gemini Live ulanmadi. API kaliti yoki Live model ruxsatini tekshiring.',
-            isAuthError: true,
+            'Gemini Live ulanishi vaqtida javob bermadi. Internetni tekshirib qayta urinib ko‘ring.',
+            isNetworkError: true,
+          );
+        } on WebSocketException catch (e) {
+          await _tearDownConnection();
+          if (_startCancelled) return;
+          final detail = e.message.toLowerCase();
+          if (_isLiveAuthText(detail)) {
+            throw const ApiException(
+              'Gemini Live ulanmadi. API kaliti yoki ruxsatini tekshiring.',
+              isAuthError: true,
+            );
+          }
+          if (attempt == 0 && attemptsForModel > 1) {
+            await Future<void>.delayed(const Duration(milliseconds: 900));
+            continue;
+          }
+          throw ApiException(
+            e.message.isNotEmpty
+                ? 'Gemini Live ulanmadi: ${e.message}'
+                : 'Gemini Live ulanmadi. API kalitida Live modelga ruxsat borligini va internetni tekshiring.',
+          );
+        } catch (e) {
+          await _tearDownConnection();
+          if (_startCancelled) return;
+          final message = e.toString().toLowerCase();
+          if (attempt == 0 &&
+              attemptsForModel > 1 &&
+              (message.contains('503') || message.contains('504'))) {
+            await Future<void>.delayed(const Duration(milliseconds: 900));
+            continue;
+          }
+          if (_isLiveAuthText(message)) {
+            throw const ApiException(
+              'Gemini Live ulanmadi. API kaliti yoki ruxsatini tekshiring.',
+              isAuthError: true,
+            );
+          }
+          if (message.contains('404') || _isLiveModelText(message)) {
+            lastError = ApiException(
+              'Live model topilmadi ($liveModel): $e',
+              statusCode: 404,
+            );
+            break;
+          }
+          if (message.contains('400')) {
+            throw ApiException(
+              'Gemini Live so‘rovi rad etildi (400): $e',
+              statusCode: 400,
+            );
+          }
+          throw const ApiException(
+            'Jonli ovozli chatni ochib bo‘lmadi. Internetni va Live model ruxsatini tekshiring.',
+            isNetworkError: true,
           );
         }
-        throw const ApiException(
-          'Jonli ovozli chatni ochib bo‘lmadi. Internetni va Live model ruxsatini tekshiring.',
-          isNetworkError: true,
-        );
       }
     }
-    throw const ApiException(
-      'Gemini Live hozir vaqtincha ishlamayapti. Birozdan keyin qayta urinib ko‘ring.',
-      isNetworkError: true,
-    );
+
+    throw lastError ??
+        const ApiException(
+          'Gemini Live hozir vaqtincha ishlamayapti. Birozdan keyin qayta urinib ko‘ring.',
+          isNetworkError: true,
+        );
   }
 
-  Future<void> _connectOnce(String cleanKey) async {
+  static bool _isLiveAuthText(String lower) =>
+      lower.contains('401') ||
+      lower.contains('403') ||
+      lower.contains('api key') ||
+      lower.contains('api_key') ||
+      lower.contains('permission');
+
+  static bool _isLiveModelText(String lower) =>
+      lower.contains('not found') ||
+      lower.contains('no longer available') ||
+      lower.contains('not supported') ||
+      lower.contains('deprecated') ||
+      lower.contains('unknown model');
+
+  static bool _isLiveModelUnavailable(ApiException e) {
+    if (e.isAuthError) return false;
+    final lower = e.message.toLowerCase();
+    return e.statusCode == 404 || _isLiveModelText(lower);
+  }
+
+  Future<void> _connectOnce(String cleanKey, String liveModel) async {
     final uri = Uri.parse(_endpoint)
         .replace(queryParameters: {'key': cleanKey});
     final socket = await _socketConnector(uri)
@@ -159,8 +237,8 @@ class GeminiLiveService {
     _subscription = socket.listen(
       _handleMessage,
       onError: (Object error) {
-        const safeError = ApiException(
-          'Gemini Live ulanishi uzildi. Internet va API kalitining ruxsatini tekshiring.',
+        final safeError = ApiException(
+          'Gemini Live ulanishi uzildi: $error',
           isNetworkError: true,
         );
         final setupWasComplete = _setupCompleter?.isCompleted ?? true;
@@ -169,7 +247,20 @@ class GeminiLiveService {
       },
       onDone: () {
         final setupWasComplete = _setupCompleter?.isCompleted ?? true;
-        const error = ApiException('Gemini Live ulanishi yopildi.');
+        final reason = (socket.closeReason ?? '').trim();
+        final lower = reason.toLowerCase();
+        final isAuth = _isLiveAuthText(lower);
+        final closeCode = socket.closeCode;
+        final isModelReject = !setupWasComplete &&
+            !isAuth &&
+            (_isLiveModelText(lower) || closeCode == 1008);
+        final error = ApiException(
+          reason.isNotEmpty
+              ? 'Gemini Live yopildi: $reason'
+              : 'Gemini Live ulanishi yopildi.',
+          statusCode: isModelReject ? 404 : null,
+          isAuthError: isAuth,
+        );
         _failSetup(error);
         if (setupWasComplete) _reportTerminalError(error);
       },
@@ -179,7 +270,7 @@ class GeminiLiveService {
     socket.add(
       jsonEncode(
         buildSetupPayload(
-          modelName: model,
+          modelName: liveModel,
           systemInstruction: systemInstruction,
         ),
       ),
@@ -235,12 +326,17 @@ class GeminiLiveService {
 
       final serverError = decoded['error'];
       if (serverError is Map) {
-        final message = serverError['message']?.toString();
+        final message = serverError['message']?.toString().trim() ?? '';
+        final code = int.tryParse(serverError['code']?.toString() ?? '');
+        final isAuth = code == 401 ||
+            code == 403 ||
+            _isLiveAuthText(message.toLowerCase());
         final error = ApiException(
-          message == null || message.isEmpty
+          message.isEmpty
               ? 'Gemini Live serverida xatolik yuz berdi.'
               : 'Gemini Live: $message',
-          statusCode: int.tryParse(serverError['code']?.toString() ?? ''),
+          statusCode: code,
+          isAuthError: isAuth,
         );
         final setupWasComplete = _setupCompleter?.isCompleted ?? true;
         _failSetup(error);

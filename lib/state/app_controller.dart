@@ -240,10 +240,10 @@ class AppController extends ChangeNotifier {
   }
 
   Future<String> testApiKey([String? candidateKey]) async {
-    final trimmed = candidateKey?.trim();
-    final key = (trimmed != null && trimmed.isNotEmpty)
-        ? trimmed
-        : (_apiKey ?? '').trim();
+    final normalized = normalizeApiKey(candidateKey);
+    final key = normalized.isNotEmpty
+        ? normalized
+        : normalizeApiKey(_apiKey);
     return _gemini.testApiKey(key);
   }
 
