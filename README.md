@@ -1,17 +1,27 @@
-# memory_vocab
+# Memory Vocab (Flutter + SQLite + Gemini AI)
 
-A new Flutter project.
+An offline-first vocabulary, reading, and speech-practice Flutter mobile application powered by local SQLite storage and optional Gemini / Gemini Live AI features.
 
-## Getting Started
+## Features
 
-This project is a starting point for a Flutter application.
+- **Offline Vocabulary & Texts (`sqflite`)** — Save words, reading texts, and flashcards locally with persistent progress.
+- **Voice & Pronunciation** — Integrated Text-to-Speech (`flutter_tts`) and audio recording (`record`).
+- **Gemini AI & Live Assistant** — AI conversation practice and smart flashcard import (`gemini_service.dart`, `gemini_live_service.dart`).
+- **Secure Key Storage** — API keys stored securely on-device using `flutter_secure_storage`.
+- **Interactive Study Games** — Built-in practice games (`games_tab.dart`) alongside structured study tabs.
 
-A few resources to get you started if this is your first Flutter project:
+## Tech Stack
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+- **Framework:** Flutter / Dart (`sdk: ^3.14.0`)
+- **Storage & Security:** `sqflite`, `path_provider`, `flutter_secure_storage`
+- **Networking & Audio:** `dio`, `flutter_tts`, `record`
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+## Run Locally
+
+```bash
+flutter pub get
+flutter test
+flutter run
+```
+
+> See also the refined study-app iteration: [Memory2](https://github.com/Umarofff0303/Memory2).
